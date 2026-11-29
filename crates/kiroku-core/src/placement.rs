@@ -325,10 +325,9 @@ pub(crate) fn bind_plan_checked(plan:&mut crate::organize::Plan,journal:&crate::
                 _ => OrganizeMode::Symlink,
             };
             let mut p = capture_proven(mode, from, op.target(), dir, fresh.get(&from.canonicalize()?).expect("validated source").clone())?;
-            p.anchor = Some(std::path::absolute(dir.join(format!(
-                ".kiroku-{}-{}.tmp",
-                journal.id,
-                journal.ops.len() + i
+            p.anchor = Some(std::path::absolute(dir.join(crate::journal::anchor_name(
+                &journal.id,
+                journal.ops.len() + i,
             )))?);
             Ok((dir.to_path_buf(),p))
         })
@@ -393,10 +392,9 @@ pub(crate) fn execute_images(
             let proof=match op {Op::CopyFile{expected,..}|Op::HardlinkFile{expected,..}|Op::SymlinkFile{expected,..}=>expected.clone().ok_or_else(||io::Error::other("媒体缺少预览来源证明"))?,_=>unreachable!()};
             // The media commit revalidates this exact preview proof before publishing.
             let mut p = capture_proven(mode, op.source().unwrap(), op.target(), dir, proof)?;
-            p.anchor = Some(std::path::absolute(dir.join(format!(
-                ".kiroku-{}-{}.tmp",
-                journal.id,
-                journal.ops.len() + i
+            p.anchor = Some(std::path::absolute(dir.join(crate::journal::anchor_name(
+                &journal.id,
+                journal.ops.len() + i,
             )))?);
             metadata.placements.push(p);
         }
@@ -504,7 +502,7 @@ fn registration_anchor(root: &Path, file: &Path, p: &Placement) -> io::Result<Pa
         .ok_or_else(failure)?;
     let (id, index) = name
         .strip_prefix(".kiroku-")
-        .and_then(|n| n.strip_suffix(".tmp"))
+        .and_then(|n| n.strip_suffix(".anchor").or_else(|| n.strip_suffix(".tmp")))
         .and_then(|n| n.rsplit_once('-'))
         .ok_or_else(failure)?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -551,7 +549,13 @@ fn registration_anchor(root: &Path, file: &Path, p: &Placement) -> io::Result<Pa
     if p.mode == OrganizeMode::Copy {
         if let Some(id)=&proof.published_identity {
             if crate::durable_fs::identity(file)? != *id {return Err(failure())}
-            for path in [file,anchor.as_path()] {
+            let paths = std::iter::once(file).chain(
+                (proof.disposable_stage_identity.is_none()).then_some(anchor.as_path()),
+            );
+            if proof.disposable_stage_identity.is_some() && crate::organize::occupied(anchor) {
+                return Err(failure());
+            }
+            for path in paths {
                 let fingerprint=crate::append::fingerprint_stream(path,&||false,&|_,_|{},None)?;
                 if fingerprint.rsplit(':').next()!=Some(proof.digest.as_str()){return Err(failure())}
             }

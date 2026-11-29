@@ -20,8 +20,31 @@ test('recovery opens over the desktop layout without pushing posters down', asyn
   expect(after!.y).toBeLessThan(300)
   expect(after!.y+after!.height).toBeLessThan(720)
 })
-test('library utilities are grouped and do not appear on pending tab',async({page})=>{
- await seedLibrary(page);await page.goto('/');await expect(page.getByRole('button',{name:'检查媒体库',exact:true})).toHaveCount(0);await page.getByRole('button',{name:'媒体库工具',exact:true}).click();await expect(page.getByRole('button',{name:'检查媒体库',exact:true})).toBeVisible();await expect(page.getByRole('button',{name:'批量导出 NFO 语言',exact:true})).toBeVisible();await page.screenshot({path:'/tmp/kiroku-layout-tools.png'});await page.getByRole('tab',{name:/待整理/}).click();await expect(page.getByRole('button',{name:'检查媒体库',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'批量导出 NFO 语言',exact:true})).toHaveCount(0)
+test('library utilities are spaced, aligned, and hidden on the pending tab', async ({page}) => {
+  await seedLibrary(page)
+  await page.goto('/')
+  const health = page.getByRole('button', {name:'检查媒体库', exact:true})
+  const nfo = page.getByRole('button', {name:'批量导出 NFO 语言', exact:true})
+  await expect(health).toHaveCount(0)
+  await page.getByRole('button', {name:'媒体库工具', exact:true}).click()
+  await expect(health).toBeVisible()
+  await expect(nfo).toBeVisible()
+
+  const [packageBox, csvBox, nfoBox, healthBox, healthTitleBox] = await Promise.all([
+    page.getByRole('button', {name:'导出资料包', exact:true}).boundingBox(),
+    page.getByRole('button', {name:'自定义 CSV', exact:true}).boundingBox(),
+    nfo.boundingBox(),
+    health.boundingBox(),
+    page.getByRole('heading', {name:'文件健康', exact:true}).boundingBox(),
+  ])
+  expect(csvBox!.y - (packageBox!.y + packageBox!.height)).toBe(12)
+  expect(healthBox!.y).toBe(nfoBox!.y)
+  expect(healthBox!.x).toBe(healthTitleBox!.x)
+
+  await page.screenshot({path:'/tmp/kiroku-layout-tools.png'})
+  await page.getByRole('tab', {name:/待整理/}).click()
+  await expect(health).toHaveCount(0)
+  await expect(nfo).toHaveCount(0)
 })
 test('compact and wide layouts keep controls inside viewport',async({page})=>{
  await seedLibrary(page);await page.goto('/');for(const width of [720,960,1440]){await page.setViewportSize({width,height:800});await expect(page.getByRole('navigation',{name:'主导航'})).toBeVisible();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);const search=await page.getByLabel('搜索',{exact:true}).boundingBox();expect(search!.x+search!.width).toBeLessThanOrEqual(width);await page.getByLabel('搜索',{exact:true}).focus();expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true)}

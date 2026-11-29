@@ -7,6 +7,38 @@ test.beforeEach(async ({page}) => {
     library_root:'/mock/library', source_dirs:['/mock/companion-import'], file_template:'{code}', dir_template:'{code}' })))
 })
 
+test('the import destination can be changed before scanning and from a preview', async ({ page }) => {
+  await page.goto('/')
+  await nav(page).getByRole('button', { name: '导入整理' }).click()
+  const target = page.getByRole('region', { name: '整理目标' })
+  await expect(target).toContainText('/mock/library')
+  const choose = async (path?: string) => {
+    page.once('dialog', dialog => path ? dialog.accept(path) : dialog.dismiss())
+    await page.getByRole('button', { name: '更改目标文件夹' }).click()
+  }
+  await choose('/mock/organized')
+  await expect(target).toContainText('/mock/organized')
+  await page.getByRole('button', { name: '调整本批规则' }).click()
+  await page.getByLabel('库内子目录').fill('Archive')
+  await page.getByRole('button', { name: '应用到本批' }).click()
+  await page.getByRole('button', { name: '开始扫描' }).click()
+  await page.getByRole('button', { name: '预览整理', exact: true }).click()
+  await expect(page.locator('.to').first()).toHaveAttribute('title', /^\/mock\/organized\/Archive\//)
+
+  await choose()
+  await expect(page.getByRole('button', { name: /确认整理/ })).toBeEnabled()
+  await choose('/mock/another-library')
+  await expect(target).toContainText('/mock/another-library/Archive')
+  await expect(page.getByRole('button', { name: /确认整理/ })).toHaveCount(0)
+  await page.getByRole('button', { name: '开始扫描' }).click()
+  await page.getByRole('button', { name: '预览整理', exact: true }).click()
+  await expect(page.locator('.to').first()).toHaveAttribute('title', /^\/mock\/another-library\/Archive\//)
+
+  await page.reload()
+  await nav(page).getByRole('button', { name: '导入整理' }).click()
+  await expect(target).toContainText('/mock/another-library')
+})
+
 test('batch settings change the preview without persisting and superseded previews cannot execute', async ({page}) => {
   await overrideApi(page,`
     const builds=[];

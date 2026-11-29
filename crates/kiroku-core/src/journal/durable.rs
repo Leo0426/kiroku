@@ -1,6 +1,6 @@
 //! 操作意图先持久化,目标盘暂存文件作为提交/恢复依据。
 use super::{Journal, JournalStatus, Pending, Proof};
-use super::ownership::{verified, verified_checked, owned, same, conflict};
+use super::ownership::{verified, verified_checked, owned, same, conflict, move_stamp};
 use crate::organize::{self, Exec, Op, Plan};
 use sha2::{Digest, Sha256};
 use std::{fs, io::{self, Read, Write}, path::Path};
@@ -11,8 +11,19 @@ fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
 mod performance_tests {
     use super::*;
 
+    struct CrossVolume;
+    impl CrossVolume {
+        fn new() -> Self {
+            FORCE_MOVE_COPY.set(true);
+            Self
+        }
+    }
+    impl Drop for CrossVolume {
+        fn drop(&mut self) { FORCE_MOVE_COPY.set(false); }
+    }
+
     #[test]
-    fn media_commit_reads_content_only_three_times_and_still_rolls_back() {
+    fn same_volume_move_does_not_hash_and_other_modes_bound_content_reads() {
         for mode in [crate::placement::OrganizeMode::Move, crate::placement::OrganizeMode::Copy,
             crate::placement::OrganizeMode::Hardlink, crate::placement::OrganizeMode::Symlink] {
             let d = tempfile::tempdir().unwrap();
@@ -27,10 +38,17 @@ mod performance_tests {
             let result = journal.execute(&plan, &mut |_| unreachable!(), &|| false);
             assert!(result.error.is_none(), "{mode:?}: {:?}", result.error);
             let reads = crate::append::hash_reads::take();
-            assert!(reads <= 3 * bytes.len() as u64, "{mode:?}: read {reads} bytes");
+            if cfg!(unix) && mode == crate::placement::OrganizeMode::Move {
+                assert_eq!(reads, 0, "same-volume move must not read the video");
+            } else {
+                assert!(reads <= 3 * bytes.len() as u64, "{mode:?}: read {reads} bytes");
+            }
             assert_eq!(fs::read(&to).unwrap(), bytes);
             let mut reloaded = Journal::load(&journal.path()).unwrap();
             assert!(reloaded.rollback().is_empty(), "{mode:?}");
+            if cfg!(unix) && mode == crate::placement::OrganizeMode::Move {
+                assert_eq!(crate::append::hash_reads::take(), 0, "same-volume undo must not read the video");
+            }
             assert_eq!(fs::read(&from).unwrap(), bytes);
             assert!(!to.exists());
         }
@@ -56,6 +74,7 @@ mod performance_tests {
 
     #[test]
     fn cancel_during_source_read_keeps_source_and_never_publishes() {
+        let _force_copy = CrossVolume::new();
         let t=tempfile::tempdir().unwrap();
         let root=t.path().join("library");
         let from=t.path().join("video.mp4");
@@ -103,7 +122,7 @@ mod performance_tests {
     fn large_media_disk_traffic() {
         use std::io::Write;
         for mib in [64u64,256] {
-            for (mode,passes) in [(crate::placement::OrganizeMode::Move,3),(crate::placement::OrganizeMode::Copy,5),(crate::placement::OrganizeMode::Hardlink,4),(crate::placement::OrganizeMode::Symlink,4)] {
+            for (mode,passes) in [(crate::placement::OrganizeMode::Move,if cfg!(unix) {0} else {3}),(crate::placement::OrganizeMode::Copy,5),(crate::placement::OrganizeMode::Hardlink,4),(crate::placement::OrganizeMode::Symlink,4)] {
                 let t=tempfile::tempdir().unwrap();let from=t.path().join("ABC-123.mp4");
                 let mut f=fs::File::create(&from).unwrap();for _ in 0..mib*16 {f.write_all(&[11;65536]).unwrap();}f.sync_all().unwrap();drop(f);
                 let code=crate::code::parse_code("ABC-123.mp4").unwrap();let root=t.path().join("lib");
@@ -124,17 +143,21 @@ mod performance_tests {
 
     #[test]
     fn cross_volume_move_checks_copy_and_keeps_recoverable_boundaries() {
-        struct Restore;impl Drop for Restore {fn drop(&mut self){FORCE_MOVE_COPY.set(false);}}
-        FORCE_MOVE_COPY.set(true);let _reset=Restore;
+        let _force_copy = CrossVolume::new();
         for stop in [None,Some(Checkpoint::Intent),Some(Checkpoint::Staged),Some(Checkpoint::Published),Some(Checkpoint::SourceRemoved)] {
             let t=tempfile::tempdir().unwrap();let from=t.path().join("video.mp4");let root=t.path().join("lib");
             let bytes=vec![17;8*1024*1024];fs::write(&from,&bytes).unwrap();
-            let to=root.join("video.mp4");let mut j=Journal::new(&root);crate::append::hash_reads::take_writes();
+            let to=root.join("video.mp4");let mut j=Journal::new(&root);
+            crate::append::hash_reads::take();
+            crate::append::hash_reads::take_writes();
             let out=j.execute_observed(&Plan{ops:vec![Op::MoveFile{from:from.clone(),to:to.clone()}]},&mut |_|unreachable!(),&||false,&mut |point|{
                 if Some(point)==stop {Err(io::Error::other("simulated interruption"))}else{Ok(())}
             });
             assert_eq!(out.error.is_some(),stop.is_some());
-            if stop.is_none(){assert_eq!(crate::append::hash_reads::take_writes(),bytes.len() as u64);}
+            if stop.is_none() {
+                assert_eq!(crate::append::hash_reads::take_writes(), bytes.len() as u64);
+                assert_eq!(crate::append::hash_reads::take(), 4 * bytes.len() as u64);
+            }
             if matches!(stop,Some(Checkpoint::Intent|Checkpoint::Staged|Checkpoint::Published)){assert_eq!(fs::read(&from).unwrap(),bytes);}
             let mut saved=Journal::load(&j.path()).unwrap();assert!(saved.rollback().is_empty(),"{stop:?}");
             assert_eq!(fs::read(from).unwrap(),bytes);assert!(!to.exists());
@@ -143,6 +166,7 @@ mod performance_tests {
 
     #[test]
     fn dropout_during_initial_source_hash_never_recreates_library() {
+        let _force_copy = CrossVolume::new();
         let t=tempfile::tempdir().unwrap();let root=t.path().join("lib");fs::create_dir(&root).unwrap();
         let from=t.path().join("video.mp4");fs::write(&from,vec![7;4*1024*1024]).unwrap();
         let mut j=Journal::new(&root);let polls=std::cell::Cell::new(0);
@@ -206,6 +230,34 @@ fn publish_link(from:&Path,to:&Path)->io::Result<()> {
     fs::hard_link(from,to)
 }
 fn nas_move(op:&Op)->bool {matches!(op,Op::MoveFile{from,to} if crate::nas_ops::mapped_pair(from,to))}
+/// Local volumes with stable file identities can move without reading any media bytes.
+fn same_volume_move_stamp(from: &Path, to: &Path) -> Option<String> {
+    #[cfg(test)]
+    if FORCE_MOVE_COPY.get() || FORCE_PUBLISH_COPY.get() { return None; }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if crate::nas_ops::mapped_pair(from, to) { return None; }
+        let source = fs::symlink_metadata(from).ok()?;
+        let target = std::path::absolute(to).ok()?;
+        let parent = target.parent()?.ancestors().find_map(|p| match fs::metadata(p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            result => Some(result),
+        })?.ok()?;
+        if source.dev() == parent.dev() {
+            return move_stamp(&source).ok();
+        }
+    }
+    None
+}
+
+fn hash_move_source(from: &Path, cancel: &dyn Fn() -> bool) -> io::Result<String> {
+    let size = fs::metadata(from).map(|m| m.len()).unwrap_or(0);
+    if size >= 512 * 1024 * 1024 {
+        log::info!(target: "kiroku::organize", "  校验 {}({:.1} GB),确认文件完整后再移动…", from.display(), size as f64 / 1e9);
+    }
+    crate::append::fingerprint_stream(from, cancel, &|_, _| {}, None)
+}
 fn within(root: &Path, target: &Path) -> io::Result<()> {
     crate::append::confined_path(root,target.parent().ok_or_else(||conflict(target))?)?;
     let root = root.canonicalize()?;
@@ -214,6 +266,38 @@ fn within(root: &Path, target: &Path) -> io::Result<()> {
     if !parent.canonicalize()?.starts_with(root) { return Err(conflict(target)); }
     Ok(())
 }
+impl Proof {
+    fn check_disposable_stage(&self) -> io::Result<()> {
+        if let Some(expected) = &self.disposable_stage_identity {
+            if crate::durable_fs::identity(&self.stage)? != *expected {
+                return Err(conflict(&self.stage));
+            }
+        }
+        Ok(())
+    }
+
+    fn release_staged_copy(&self, root: &Path, target: &Path, cancel: &dyn Fn() -> bool) -> io::Result<()> {
+        if self.disposable_stage_identity.is_none() {
+            return Ok(());
+        }
+        within(root, &self.stage)?;
+        if self.published_identity.is_none()
+            || !owned(target, self)
+            || !verified_checked(target, self, cancel)?
+            || !owned(target, self)
+        {
+            return Err(conflict(target));
+        }
+        if self.occupied(&self.stage)? {
+            self.check_disposable_stage()?;
+            fs::remove_file(&self.stage)?;
+        }
+        #[cfg(unix)]
+        crate::durable_fs::sync_directory(self.stage.parent().expect("stage parent"))?;
+        Ok(())
+    }
+}
+
 fn compact(op: &Op) -> Op {
     let abs = |path: &std::path::PathBuf| std::path::absolute(path).unwrap_or_else(|_| path.clone());
     match op {
@@ -321,24 +405,25 @@ impl Journal {
                 } else { organize::process_image_shared(b, *crop, stamp.as_ref())? })
             }
         };
-        if let Op::MoveFile { from, .. } = op {
-            // 源摘要复用为日志 digest；暂存与删源前仍分别完整复核。
-            let size = fs::metadata(from).map(|m| m.len()).unwrap_or(0);
-            if size >= 512 * 1024 * 1024 {
-                log::info!(target: "kiroku::organize", "  校验 {}({:.1} GB),确认文件完整后再移动…", from.display(), size as f64 / 1e9);
-            }
-        }
-        let source_proof=op.source().map(|path|crate::append::fingerprint_stream(path,cancel,&|_,_|{},None)).transpose()?;
+        let move_stamp = match op {
+            Op::MoveFile { from, to } => same_volume_move_stamp(from, to),
+            _ => None,
+        };
+        let source_proof = match op {
+            Op::MoveFile { from, .. } if move_stamp.is_none() => Some(hash_move_source(from, cancel)?),
+            Op::MoveFile { .. } => None,
+            _ => op.source().map(|path| crate::append::fingerprint_stream(path, cancel, &|_, _| {}, None)).transpose()?,
+        };
         match op {Op::CopyFile{from,expected,..}|Op::HardlinkFile{from,expected,..}|Op::SymlinkFile{from,expected,..}=>{if expected.as_ref()!=source_proof.as_ref(){return Err(conflict(from))}},_=>{}}
         // fingerprint contains identity plus the SHA-256 of exactly this read.
         // Reuse only within this operation; never cache across files or jobs.
         let expected = match &source_proof {
             Some(proof) => proof.rsplit(':').next().expect("source fingerprint digest").to_owned(),
-            None => digest(bytes.as_ref().unwrap()),
+            None => bytes.as_ref().map_or_else(String::new, |bytes| digest(bytes)),
         };
         let target = op.target();
         let parent = target.parent().ok_or_else(|| io::Error::other("目标缺少父目录"))?;
-        let mut proof = Proof { stage: std::path::absolute(parent.join(format!(".kiroku-{}-{}.tmp", self.id, self.ops.len())))?, digest: expected, link: if matches!(op,Op::SymlinkFile{..}){Some(op.source().unwrap().canonicalize()?)}else{None}, source_proof, published_identity: None };
+        let mut proof = Proof { stage: std::path::absolute(parent.join(super::anchor_name(&self.id, self.ops.len())))?, digest: expected, link: if matches!(op,Op::SymlinkFile{..}){Some(op.source().unwrap().canonicalize()?)}else{None}, source_proof, published_identity: None, move_stamp, disposable_stage_identity: None };
         if op.retained(){self.version=4;}
         self.pending = Some(Pending { op: compact(op), proof: proof.clone() });
         verify_root()?; self.persist_progress()?; *unsynced = false; checkpoint(Checkpoint::Intent)?;
@@ -348,7 +433,21 @@ impl Journal {
         match op {
             Op::MoveFile { from, .. } => {
                 if let Some(result)=crate::nas_ops::link(from,&proof.stage,cancel){result?;}
-                else if link_move_stage(from, &proof.stage).is_err() {
+                else if let Err(error) = link_move_stage(from, &proof.stage) {
+                    if proof.move_stamp.is_some() {
+                        if error.kind() != io::ErrorKind::CrossesDevices && !crate::durable_fs::unsupported_link(&error) {
+                            return Err(error);
+                        }
+                        if !verified_checked(from, &proof, cancel)? { return Err(conflict(from)); }
+                        let fingerprint = hash_move_source(from, cancel)?;
+                        if !verified_checked(from, &proof, cancel)? { return Err(conflict(from)); }
+                        proof.digest = fingerprint.rsplit(':').next().expect("source fingerprint digest").to_owned();
+                        proof.source_proof = Some(fingerprint);
+                        proof.move_stamp = None;
+                        self.pending = Some(Pending { op: compact(op), proof: proof.clone() });
+                        verify_root()?;
+                        self.persist_progress()?;
+                    }
                     copied_proof=Some(organize::copy_proven(from,&proof.stage,cancel)?);
                 }
             }
@@ -381,9 +480,10 @@ impl Journal {
             crate::nas_ops::rename(from,target,&proof.stage,cancel).expect("mapped move")?;
         } else {match publish_link(&proof.stage, target) {
             Ok(()) => {},
-            Err(e) if proof.link.is_none() && crate::durable_fs::unsupported_link(&e) => {
+            Err(e) if proof.move_stamp.is_none() && proof.link.is_none() && crate::durable_fs::unsupported_link(&e) => {
                 // SMB has no link or exclusive rename. Claim a new file, persist its
                 // birth identity before writing, and never delete the source until verified.
+                proof.disposable_stage_identity = Some(crate::durable_fs::identity(&proof.stage)?);
                 let mut output=fs::OpenOptions::new().write(true).create_new(true).open(target)?;
                 proof.published_identity=Some(crate::durable_fs::identity_file(&output)?);
                 self.pending=Some(Pending{op:compact(op),proof:proof.clone()});
@@ -404,11 +504,18 @@ impl Journal {
             if proof.published_identity.is_some() && (!owned(target,&proof) || !verified_checked(target,&proof,cancel)?) {return Err(conflict(target))}
             // Check both inode identity and content at the deletion boundary.
             // A same-byte replacement belongs to the user and must be preserved.
-            if proof.source_proof.as_ref()!=Some(&crate::append::fingerprint_stream(from,cancel,&|_,_|{},None)?) { return Err(conflict(from)); }
+            let unchanged = if proof.move_stamp.is_some() {
+                verified_checked(from, &proof, cancel)? && owned(target, &proof)
+                    && verified_checked(target, &proof, cancel)?
+            } else {
+                proof.source_proof.as_ref() == Some(&crate::append::fingerprint_stream(from, cancel, &|_, _| {}, None)?)
+            };
+            if !unchanged { return Err(conflict(from)); }
             fs::remove_file(from)?;
             #[cfg(unix)] if let Some(dir) = from.parent() { crate::durable_fs::sync_directory(dir)?; }
         }}
         checkpoint(Checkpoint::SourceRemoved)?;
+        proof.release_staged_copy(&self.root, target, cancel)?;
         let index = self.ops.len();
         self.push_ops([op.clone()]); self.proofs.insert(index, proof); self.pending = None;
         // 崩溃时提交未落盘:日志里本操作仍是 pending,recover_pending 按暂存证明补记,与原来提交前崩溃相同
@@ -425,6 +532,15 @@ impl Journal {
 
         within(&self.root, target)?;
         within(&self.root, &p.proof.stage)?;
+        if p.proof.disposable_stage_identity.is_some() && p.proof.occupied(target)? {
+            p.proof.release_staged_copy(&self.root, target, &|| false)?;
+            let i = self.ops.len();
+            self.push_ops([p.op]);
+            self.proofs.insert(i, p.proof);
+            self.pending = None;
+            self.persist_progress()?;
+            return Ok(());
+        }
         if p.proof.occupied(&p.proof.stage)? {
             if !verified(&p.proof.stage, &p.proof)? { return Err(conflict(&p.proof.stage)); }
             if p.proof.occupied(target)? {
@@ -435,6 +551,7 @@ impl Journal {
             if let Op::MoveFile { from, .. } = &p.op {
                 if !verified(from, &p.proof)? { return Err(conflict(from)); }
             }
+            p.proof.check_disposable_stage()?;
             p.proof.remove(&p.proof.stage, p.op.source().unwrap_or(&p.proof.stage))?;
         } else {
             if p.proof.occupied(target)? { return Err(conflict(target)); }
@@ -455,7 +572,9 @@ impl Journal {
         let undo = (|| -> io::Result<()> {
             within(&self.root, op.target())?;
             within(&self.root, &proof.stage)?;
-            if !verified(&proof.stage, proof)? { return Err(conflict(&proof.stage)); }
+            if proof.disposable_stage_identity.is_none() && !verified(&proof.stage, proof)? {
+                return Err(conflict(&proof.stage));
+            }
             let target = op.target();
             if proof.occupied(target)? {
                 if !owned(target, proof) || !verified(target, proof)? { return Err(conflict(target)); }
@@ -521,7 +640,40 @@ mod smb_publication_tests {
   let mut j=Journal::new(&root);
   assert!(j.execute(&Plan{ops:vec![Op::MoveFile{from:from.clone(),to:to.clone()}]},&mut |_|unreachable!(),&||false).error.is_none());
   assert!(j.proofs[&0].published_identity.is_some());
+  assert!(!j.proofs[&0].stage.exists(), "committed SMB copy still retains its staging bytes");
   let mut saved=Journal::load(&j.path()).unwrap();assert!(saved.rollback().is_empty());assert_eq!(fs::read(from).unwrap(),b"video");assert!(!to.exists());
+ }
+ #[test]
+ fn recovery_after_staging_copy_was_removed_keeps_undo_available() {
+    let _mode = CopyMode::new();
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.mp4");
+    let root = temp.path().join("library");
+    let target = root.join("movie.mp4");
+    fs::write(&source, b"video").unwrap();
+    let mut journal = Journal::new(&root);
+    let journal_path = journal.path();
+    let mut on_disk_intent = Vec::new();
+    let plan = Plan { ops: vec![Op::MoveFile { from: source.clone(), to: target.clone() }] };
+    let out = journal.execute_observed(&plan, &mut |_| unreachable!(), &|| false, &mut |point| {
+        if point == Checkpoint::SourceRemoved {
+            on_disk_intent = fs::read(&journal_path)?;
+        }
+        Ok(())
+    });
+    assert!(out.error.is_none(), "{:?}", out.error);
+    assert!(!source.exists());
+    assert!(!journal.proofs[&0].stage.exists());
+
+    // Simulate loss of the final progress write after deletion was synced.
+    fs::write(&journal_path, on_disk_intent).unwrap();
+    let mut recovered = Journal::load(&journal_path).unwrap();
+    assert!(recovered.pending.is_some());
+    recovered.recover_pending().unwrap();
+    let errors = recovered.rollback();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(fs::read(source).unwrap(), b"video");
+    assert!(!target.exists());
  }
  #[test]
  fn cancelled_publication_keeps_source_and_reports_partial_target(){

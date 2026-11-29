@@ -137,7 +137,7 @@ fn maintenance_keeps_completed_counts_when_a_later_path_disappears() {
     j.proofs.insert(
         0,
         kiroku_core::journal::Proof {
-            link: None, source_proof: None, published_identity: None,
+            link: None, source_proof: None, published_identity: None, move_stamp: None, disposable_stage_identity: None,
             stage: stage.clone(),
             digest: "previous".into(),
         },

@@ -5,6 +5,28 @@ test.beforeEach(async ({ page }) => seedLibrary(page))
 
 const doneCount = (page: import('@playwright/test').Page) => page.getByRole('tab', { name: /已整理/ })
 
+test('clicking an actor in film details shows that actor’s films across the library', async ({ page }) => {
+  await page.goto('/')
+  const actor = '演员壬'
+  const facets = await page.evaluate(async () => (await import('/src/lib/api.ts')).api.libraryFacets())
+  const actorCount = facets.actors.find(([name]) => name === actor)![1]
+  expect(actorCount).toBeGreaterThan(1)
+  const search = page.getByRole('searchbox', { name: '搜索' })
+  await search.fill('ABQ-100')
+  await page.getByRole('button', { name: /^ABQ-100 / }).click()
+
+  const panel = page.getByLabel('影片详情', { exact: true })
+  await panel.getByRole('button', { name: actor, exact: true }).click({ timeout: 5000 })
+
+  await expect(panel).toBeHidden()
+  await expect(search).toHaveValue('')
+  await expect(doneCount(page)).toContainText(new RegExp(`^已整理\\s*${actorCount}$`))
+  const filter = page.getByRole('button', { name: `移除筛选 演员 ${actor}` })
+  await expect(filter).toBeVisible()
+  await filter.click()
+  await expect(doneCount(page)).toContainText(String(facets.total))
+})
+
 test('poster wall filters by actor, tag and badge, combined and removable', async ({ page }) => {
   await page.goto('/')
   const facets = await page.evaluate(async () => (await import('/src/lib/api.ts')).api.libraryFacets())

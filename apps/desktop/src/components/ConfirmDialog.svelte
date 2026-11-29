@@ -3,11 +3,13 @@
   import Icon from './Icon.svelte'
 
   let dialog: HTMLDialogElement
+  let cancelBtn: HTMLButtonElement | undefined = $state()
   let confirmBtn: HTMLButtonElement | undefined = $state()
   $effect(() => {
     if (app.dialog && !dialog.open) {
       dialog.showModal()
-      confirmBtn?.focus()
+      const initialButton = app.dialog.destructiveLabel ? cancelBtn : confirmBtn
+      initialButton?.focus()
     } else if (!app.dialog && dialog.open) dialog.close()
   })
 </script>
@@ -24,7 +26,10 @@
       </div>
       <p id="dlg-body">{d.body}</p>
       <div class="actions">
-        <button class="btn" onclick={() => d.resolve('alternative')}>{d.cancelLabel ?? '取消'}</button>
+        <button class="btn" bind:this={cancelBtn} onclick={() => d.resolve('alternative')}>{d.cancelLabel ?? '取消'}</button>
+        {#if d.destructiveLabel}
+          <button class="btn danger" onclick={() => d.resolve('destructive')}>{d.destructiveLabel}</button>
+        {/if}
         <button class="btn primary" bind:this={confirmBtn} onclick={() => d.resolve('confirm')}>{d.confirmLabel ?? '确定'}</button>
       </div>
     </div>

@@ -250,6 +250,8 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
     })
 }
 impl Preview {
+    pub fn has_actor_cache(&self) -> bool { self.actor_cache.is_some() }
+
     /// Bytes prepared for the current, authorized avatar publication preview.
     pub fn cached_avatar(&self, source: &str) -> Option<&[u8]> {
         let image = self.after.hosted_actor_images.get(source)?;

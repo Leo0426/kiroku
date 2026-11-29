@@ -343,7 +343,7 @@ mod growth_tests {
                 j.status=JournalStatus::Partial;j.persist_progress().unwrap();
                 for i in 0..n {
                     let op=Op::WriteFile{path:root.path().join(format!("{i}.nfo")),content:String::new()};
-                    let proof=Proof{stage:root.path().join(format!(".kiroku-{}-{i}.tmp",j.id)),digest:"00".repeat(32),link:None,source_proof:None,published_identity:None};
+                    let proof=Proof{stage:root.path().join(format!(".kiroku-{}-{i}.tmp",j.id)),digest:"00".repeat(32),link:None,source_proof:None,published_identity:None,move_stamp:None,disposable_stage_identity:None};
                     j.items.push(JournalItem{code:format!("ABC-{i:05}"),dir:root.path().to_path_buf()});
                     j.pending=Some(Pending{op:op.clone(),proof:proof.clone()});j.persist_progress().unwrap();
                     j.push_ops([op]);j.proofs.insert(i,proof);j.pending=None;j.persist_progress().unwrap();

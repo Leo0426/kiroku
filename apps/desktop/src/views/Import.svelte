@@ -28,6 +28,7 @@
   const stepIndex = $derived(({ source: 0, scan: 1, scrape: 1, plan: 2, apply: 2, done: 3 } as const)[flow.step])
 
   const root = $derived(app.settings?.library_root ?? '')
+  const destination = $derived(flow.effectiveRules?.subdirectory ? `${root}/${flow.effectiveRules.subdirectory}` : root)
   const MODE: Record<OrganizeMode, { summary: string; progress: string }> = {
     move: { summary: '视频和字幕会移动到媒体库，原位置不再保留。', progress: '移动视频与字幕' },
     copy: { summary: '复制视频和字幕到媒体库，保留源文件。', progress: '复制视频与字幕' },
@@ -124,6 +125,17 @@
   const applyTail = $derived(flow.applyLog.slice(-8).reverse())
 </script>
 
+{#snippet destinationPicker(disabled = false)}
+  <div class="dirrow">
+    <Icon name="folder" size={16} />
+    <span class="mono grow" title={destination}>{destination}</span>
+    <button class="btn sm" disabled={disabled || !flow.canChangeDestination} onclick={() => flow.changeDestination()}>更改目标文件夹</button>
+  </div>
+  {#if flow.changingDestination}<LoadingStatus label="正在准备媒体库…" />
+  {:else if app.rebuild.running}<LoadingStatus label="正在重建媒体库索引…" />{/if}
+  <p class="hint">更改目标会切换应用的媒体库。{#if flow.step === 'plan'}切换后需要重新扫描和预览。{/if}</p>
+{/snippet}
+
 {#snippet scanRow(it: ScanItem)}
   <div class="trow scanrow">
     <div class="cell file"><span class="name" title={it.path}>{baseName(it.path)}</span><span class="faint sub">{shortPath(parentOf(it.path), 60)}</span>
@@ -172,7 +184,7 @@
     </ol>
   </header>
 
-  {#if flow.step==='source'||flow.step==='plan'}<NasDiagnostics compact/>{/if}
+  {#if flow.step==='source'||flow.step==='plan'}<NasDiagnostics alertsOnly/>{/if}
   {#if flow.step==='source' && flow.cachedSourcesOnly}
   <label class="hint"><input type="checkbox" bind:checked={flow.cachedSourcesOnly} disabled={flow.busy}/> 只复用已有来源缓存（缺少来源缓存的影片跳过；图片和翻译仍可能联网）</label>
   {/if}
@@ -195,14 +207,14 @@
             <div class="dirrow">
               <Icon name={source.kind === 'video' ? 'film' : 'folder'} size={16} /><span class="mono grow" title={source.path}>{source.path}</span>
               {#if source.kind === 'video'}<span class="faint">单个文件</span>{/if}
-              <button class="btn ghost icon sm" aria-label="移除 {source.path}" onclick={() => flow.removeSource(source.path)}><Icon name="x" size={14} /></button>
+              <button class="btn ghost icon sm" aria-label="移除 {source.path}" disabled={flow.changingDestination} onclick={() => flow.removeSource(source.path)}><Icon name="x" size={14} /></button>
             </div>
           {/each}
           <div class="source-picker" class:empty={!flow.sources.length}>
             {#if !flow.sources.length}<span class="folder-mark"><Icon name="folder" size={28} /></span>{/if}
             <div class="source-actions">
-              <button class="btn" onclick={() => flow.pickSources('folder')}><Icon name="folder" size={15} />添加文件夹</button>
-              <button class="btn" onclick={() => flow.pickSources('video')}><Icon name="film" size={15} />添加视频文件</button>
+              <button class="btn" disabled={flow.changingDestination} onclick={() => flow.pickSources('folder')}><Icon name="folder" size={15} />添加文件夹</button>
+              <button class="btn" disabled={flow.changingDestination} onclick={() => flow.pickSources('video')}><Icon name="film" size={15} />添加视频文件</button>
             </div>
             {#if flow.readingSources}<LoadingStatus label="正在检查所选来源…" />
             {:else}<span class="hint">也可以将文件夹或视频拖入窗口</span>{/if}
@@ -218,13 +230,13 @@
               <p>可为本批调整文件处理方式和命名。</p>
             </InfoTip>
           </div>
-          <div class="dirrow"><Icon name="folder" size={16} /><span class="mono grow" title={root}>{root}{flow.effectiveRules?.subdirectory ? `/${flow.effectiveRules.subdirectory}` : ''}</span></div>
+          {@render destinationPicker()}
           <ImportRuleEditor />
         </section>
 
         <footer>
           <span></span>
-          <button class="btn primary" disabled={flow.sources.length === 0 || flow.editingRules || flow.busy} onclick={() => flow.startScan()}>开始扫描<Icon name="arrow-right" size={15} /></button>
+          <button class="btn primary" disabled={flow.sources.length === 0 || flow.editingRules || flow.busy || app.rebuild.running} onclick={() => flow.startScan()}>开始扫描<Icon name="arrow-right" size={15} /></button>
         </footer>
 
         <!-- 2. 扫描 -->
@@ -386,7 +398,7 @@
       {:else if flow.step === 'plan'}
         <section class="card pad" aria-label="本批规则">
           <div class="titled"><h2>{destinationTitle[mode]}</h2></div>
-          <span class="mono grow">{root}{flow.effectiveRules?.subdirectory ? `/${flow.effectiveRules.subdirectory}` : ''}</span>
+          {@render destinationPicker(supplementBusy)}
           <ImportRuleEditor disabled={supplementBusy} />
           {#if flow.planning}<LoadingStatus label="正在重新检查目标…" />{/if}
         </section>

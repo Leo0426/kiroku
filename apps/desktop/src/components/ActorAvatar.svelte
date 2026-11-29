@@ -40,9 +40,9 @@
 {#if src}
   <img class="avatar" width={size} height={size} {src} alt="" onerror={() => { src = null }} />
 {:else if placeholder}
-  {@const label = loading ? '正在加载头像' : url ? '头像无法加载' : '暂无头像'}
+  {@const label = loading ? '正在加载头像' : url || localName ? '头像无法加载' : '暂无头像'}
   <span class="placeholder" style:--size="{size}px" role="img" aria-label={label} title={label}>
-    <Icon name={loading ? 'loader' : 'image'} size={15} />
+    <Icon name={loading ? 'loader' : 'user'} size={15} />
   </span>
 {/if}
 

@@ -280,18 +280,18 @@ pub fn preview_cancellable(
             && now().saturating_sub(j.ts / 1000) >= u64::from(policy.history_days) * 86400;
         let mut assets = vec![];
         for (i, proof) in &j.proofs {
-            let expected = j
-                .ops
-                .get(*i)
-                .and_then(|o| o.target().parent())
-                .map(|parent| parent.join(format!(".kiroku-{}-{}.tmp", j.id, i)));
-            let canonical_expected = expected
-                .as_ref()
-                .map(|p| crate::journal::replacement::recorded_path(&root, &j.root, p))
-                .transpose();
             let stage = crate::journal::replacement::recorded_path(&root, &j.root, &proof.stage);
-            match (canonical_expected, stage) {
-                (Ok(Some(expected)), Ok(stage)) if stage == expected => assets.push(stage),
+            let target = j.ops.get(*i)
+                .and_then(|op| crate::journal::replacement::recorded_path(&root, &j.root, op.target()).ok());
+            match (target, stage) {
+                (Some(target), Ok(stage))
+                    if stage.parent() == target.parent()
+                        && stage.file_name().is_some_and(|name| crate::journal::matches_anchor_name(name, &j.id, *i)) =>
+                {
+                    if proof.disposable_stage_identity.is_none() {
+                        assets.push(stage);
+                    }
+                }
                 _ => {
                     blocked = true;
                     p.protected.push(format!("日志暂存路径不可信：{}", j.id));

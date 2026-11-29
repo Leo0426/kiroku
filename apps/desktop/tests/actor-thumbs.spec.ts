@@ -1,7 +1,7 @@
 import {expect,test} from '@playwright/test'
 import {overrideApi,seedLibrary} from './helpers'
 
-test('actor avatars use backend bytes instead of hotlinking and keep names on failure',async({page})=>{
+test('actor names show an avatar or a person placeholder when the image is missing or fails',async({page})=>{
  await seedLibrary(page)
  let hotlinks=0
  await page.route('https://images.example.invalid/**',route=>{hotlinks++;return route.fulfill({status:403})})
@@ -22,7 +22,9 @@ test('actor avatars use backend bytes instead of hotlinking and keep names on fa
  await expect(chips.locator('.chip',{hasText:'有头像'}).locator('img.avatar')).toHaveAttribute('src',/^blob:/)
  await expect(chips.locator('.chip',{hasText:'坏头像'})).toBeVisible()
  await expect(chips.locator('.chip',{hasText:'坏头像'}).locator('img')).toHaveCount(0)
+ await expect(chips.locator('.chip',{hasText:'坏头像'}).getByLabel('头像无法加载')).toBeVisible()
  await expect(chips.locator('.chip',{hasText:'无头像'}).locator('img')).toHaveCount(0)
+ await expect(chips.locator('.chip',{hasText:'无头像'}).getByLabel('暂无头像')).toBeVisible()
  expect(hotlinks).toBe(0)
 })
 

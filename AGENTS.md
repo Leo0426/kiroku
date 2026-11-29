@@ -13,6 +13,7 @@
 - `cargo run -p kiroku-cli -- parse <dir>`
 - 桌面客户端:`cd apps/desktop && pnpm install && pnpm tauri dev`;仅预览前端 `pnpm dev`(浏览器里自动用 `src/lib/mock/engine.ts` 模拟后端,可走完整闭环;mock 与 `src-tauri` 命令必须同步更新)
 - 前端检查:`pnpm check && pnpm build`;桌面端编译检查:`cargo check -p kiroku-desktop`
+- 在维护者的 Mac 上，本地修复通过验证后，直接构建并替换已安装的 `/Applications/kiroku.app`，核对签名并启动新版。
 - 设置文件 `<系统配置目录>/kiroku/settings.json`,CLI 与客户端共用(`kiroku_core::settings`)
 
 ## 架构要点

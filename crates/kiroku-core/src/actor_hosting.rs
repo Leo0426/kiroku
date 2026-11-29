@@ -1,8 +1,11 @@
 //! Optional immutable avatar cache for an independently managed static file service.
 use crate::{journal::replacement::digest, pipeline::RootGuard, settings::Settings, Metadata};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::{self, Write}, path::{Path, PathBuf}};
+use std::{collections::BTreeMap, fs, io::{self, Write}, path::{Path, PathBuf}, sync::Arc};
 use tokio_util::sync::CancellationToken;
+
+mod batch;
+pub use batch::{Batch, MovieSummary};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,7 +33,7 @@ impl Config {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostedImage { pub file: String, pub url: String }
 #[derive(Debug, Clone)]
-pub struct CachePlan { directory: PathBuf, guard: RootGuard, files: BTreeMap<String, Vec<u8>> }
+pub struct CachePlan { directory: PathBuf, guard: RootGuard, files: BTreeMap<String, Arc<[u8]>> }
 fn valid_file(name: &str) -> bool {
     name.strip_suffix(".png").is_some_and(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
@@ -49,7 +52,7 @@ fn existing(dir: &Path, file: &str) -> io::Result<Option<Vec<u8>>> {
 }
 impl CachePlan {
     pub(crate) fn image(&self, file: &str) -> Option<&[u8]> {
-        self.files.get(file).map(Vec::as_slice)
+        self.files.get(file).map(AsRef::as_ref)
     }
 
     /// Assets are a shared immutable cache: rollback of metadata intentionally retains them.
@@ -63,8 +66,18 @@ impl CachePlan {
             #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; temp.as_file().set_permissions(fs::Permissions::from_mode(0o644))?; }
             temp.as_file().sync_all()?;
             self.guard.verify()?;
-            if let Err(e) = temp.persist_noclobber(self.directory.join(file)) {
-                if existing(&self.directory, file)?.is_none() { return Err(e.error); }
+            let target = self.directory.join(file);
+            let published = match crate::nas_ops::link(temp.path(), &target, &|| false) {
+                Some(result) => {
+                    // SMB may misidentify two names for one inode. Drop the staged
+                    // name before reading the final image through the mount.
+                    drop(temp);
+                    result
+                }
+                None => temp.persist_noclobber(target).map(|_| ()).map_err(|e| e.error),
+            };
+            if let Err(error) = published {
+                if existing(&self.directory, file)?.is_none() { return Err(error); }
             }
             #[cfg(unix)]
             crate::durable_fs::sync_directory(&self.directory)?;
@@ -79,6 +92,18 @@ pub fn cached_avatar(meta: &Metadata, source: &str, cfg: &Config) -> io::Result<
     cfg.validate().map_err(io::Error::other)?;
     let Some(image) = meta.hosted_actor_images.get(source) else { return Ok(None); };
     existing(Path::new(&cfg.directory), &image.file)
+}
+
+async fn download_picture(settings: &Settings, source: &str, cancel: &CancellationToken) -> io::Result<Vec<u8>> {
+    let mut http = settings.build_http().map_err(|_| io::Error::other("无法创建图片请求"))?.for_images();
+    if let Ok(site) = settings.source_for_url(source) {
+        http = http.with_proxy(settings.proxy_for(site)).map_err(|_| io::Error::other("无法创建图片请求"))?;
+        http.seed_cookies(&site.base, &site.cookie);
+    }
+    tokio::select! {
+        _ = cancel.cancelled() => Err(io::Error::other("已取消")),
+        result = crate::actor_image::fetch(&http, source) => result,
+    }
 }
 
 /// Download into memory only. The directory must already exist (never recreate a missing NAS mount).
@@ -102,20 +127,13 @@ pub async fn prepare(before: &Metadata, settings: &Settings, cancel: &Cancellati
             let dir = plan.directory.clone(); let name = old.file.clone();
             tokio::task::spawn_blocking(move || existing(&dir, &name)).await.map_err(io::Error::other)??
         } else { None };
-        let bytes = if let Some(bytes) = cached { bytes } else {
-            let mut http = settings.build_http().map_err(|_| io::Error::other("无法创建图片请求"))?.for_images();
-            if let Ok(site) = settings.source_for_url(source) {
-                http = http.with_proxy(settings.proxy_for(site)).map_err(|_| io::Error::other("无法创建图片请求"))?;
-                http.seed_cookies(&site.base, &site.cookie);
-            }
-            tokio::select! {
-                _ = cancel.cancelled() => return Err(io::Error::other("已取消")),
-                result = crate::actor_image::fetch(&http, source) => result?,
-            }
+        let bytes = match cached {
+            Some(bytes) => bytes,
+            None => download_picture(settings, source, cancel).await?,
         };
         let file = format!("{}.png", digest(&bytes));
         let url = base.join(&file).map_err(io::Error::other)?.to_string();
-        plan.files.insert(file.clone(), bytes);
+        plan.files.insert(file.clone(), bytes.into());
         done.insert(source.to_owned(), HostedImage { file, url });
     }
     if done.is_empty() { return Err(io::Error::other("没有可发布的演员头像，请先更新演员来源")); }
@@ -144,7 +162,7 @@ pub(crate) fn from_package(meta: &mut Metadata, cfg: &Config, images: BTreeMap<S
         let file = format!("{}.png", digest(&bytes));
         let url = base.join(&file).map_err(io::Error::other)?.to_string();
         meta.hosted_actor_images.insert(source, HostedImage { file: file.clone(), url });
-        files.insert(file, bytes);
+        files.insert(file, bytes.into());
     }
     Ok(CachePlan { directory, guard, files })
 }

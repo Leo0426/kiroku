@@ -837,7 +837,7 @@
   .save.pending { animation: pop 320ms var(--ease-back); }
 
   /* 左侧分类 + 右侧内容 */
-  .layout { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: var(--s5); align-items: start; }
+  .layout { display: grid; grid-template-columns: minmax(148px, max-content) minmax(0, 1fr); gap: var(--s5); align-items: start; }
   .cats {
     --row: 38px; --gap: 2px;
     position: sticky; top: 84px; display: flex; flex-direction: column; gap: var(--gap);
@@ -851,7 +851,7 @@
   .cat:hover:not(.active) { background: color-mix(in srgb, var(--surface-3) 70%, transparent); color: var(--text-1); }
   .cat:active { transform: scale(0.97); }
   .cat.active { color: var(--accent); background: var(--accent-soft); }
-  .cat-label { flex: 1; transition: transform var(--d-base) var(--ease-out); }
+  .cat-label { flex: 1; white-space: nowrap; transition: transform var(--d-base) var(--ease-out); }
   .cat:hover .cat-label { transform: translateX(2px); }
   .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pop 300ms var(--ease-back); }
   .on { font-size: 10.5px; font-weight: 600; color: var(--ok); background: var(--ok-soft); padding: 1px 6px; border-radius: var(--r-pill); animation: pop 300ms var(--ease-back); }

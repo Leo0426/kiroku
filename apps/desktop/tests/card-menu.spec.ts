@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { seedLibrary } from './helpers'
+import { overrideApi, seedLibrary } from './helpers'
 
 test.beforeEach(async ({ page }) => seedLibrary(page))
 
@@ -78,7 +78,7 @@ test('right-clicking a poster offers movie actions and both delete modes remove 
 
   await card.click({ button: 'right' })
   await menu.getByRole('menuitem', { name: '删除影片和文件…' }).click()
-  await dialog.getByRole('button', { name: '删除影片和文件' }).click()
+  await dialog.getByRole('button', { name: '移到废纸篓' }).click()
   await expect(page.getByText(`已将 ${code} 移到废纸篓`)).toBeVisible()
   await expect(card).toHaveCount(0)
 
@@ -87,7 +87,55 @@ test('right-clicking a poster offers movie actions and both delete modes remove 
   await next.click({ button: 'right' })
   await page.getByRole('menu', { name: `${other} 操作` }).getByRole('menuitem', { name: '只删除资料…' }).click()
   await expect(dialog).toContainText('视频和字幕文件留在原文件夹')
-  await dialog.getByRole('button', { name: '删除资料' }).click()
+  await dialog.getByRole('button', { name: '移到废纸篓' }).click()
   await expect(page.getByText(`已将 ${other} 的资料移到废纸篓，视频保留`)).toBeVisible()
   await expect(page.locator('button.pcard').filter({ hasText: other })).toHaveCount(0)
+})
+
+for (const keepMedia of [false, true]) {
+  test(`permanent deletion skips the unavailable trash when removing ${keepMedia ? 'metadata' : 'a movie folder'}`, async ({ page }) => {
+    await overrideApi(page, `
+      window.deleteCalls = [];
+      const remove = api.libraryTrash;
+      api.libraryTrash = (code, keepMedia, permanent) => {
+        window.deleteCalls.push({code, keepMedia, permanent});
+        if (!permanent) throw new Error('这个卷没有废纸篓');
+        return remove(code, keepMedia, permanent);
+      };
+    `)
+    await page.goto('/')
+    const poster = page.locator('button.pcard').first()
+    const code = await poster.locator('.sub .mono').innerText()
+    const menuAction = page.getByRole('menuitem', { name: keepMedia ? '只删除资料…' : '删除影片和文件…' })
+    const dialog = page.getByRole('alertdialog')
+    await poster.press('Shift+F10')
+    await menuAction.click()
+    await expect(dialog).toContainText('无法撤销')
+    await expect(dialog.getByRole('button', { name: '取消' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
+    expect(await page.evaluate(() => (window as any).deleteCalls)).toEqual([])
+
+    await poster.click({ button: 'right' })
+    await menuAction.click()
+    await dialog.getByRole('button', { name: '永久删除', exact: true }).click()
+    await expect(page.getByText(keepMedia ? `已永久删除 ${code} 的资料，视频和字幕已保留` : `已永久删除 ${code} 的影片文件夹`)).toBeVisible()
+    await expect(page.locator('button.pcard').filter({ hasText: code })).toHaveCount(0)
+    expect(await page.evaluate(() => (window as any).deleteCalls)).toEqual([{code, keepMedia, permanent: true}])
+  })
+}
+
+test('a library refresh invalidates a pending deletion', async ({ page }) => {
+  await page.goto('/')
+  const poster = page.locator('button.pcard').first()
+  const code = await poster.locator('.sub .mono').innerText()
+  await poster.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除影片和文件…' }).click()
+  await page.evaluate(async () => {
+    const { emitMock } = await import('/src/lib/events.ts')
+    emitMock('library:changed', { jobId: 12, root: '/mock/library' })
+  })
+  await page.getByRole('alertdialog').getByRole('button', { name: '永久删除' }).click()
+  await expect(page.getByText(/媒体库列表已更新，请重新选择影片/)).toBeVisible()
+  await expect(page.locator('button.pcard').filter({ hasText: code })).toBeVisible()
 })

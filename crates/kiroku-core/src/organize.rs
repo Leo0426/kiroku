@@ -379,7 +379,7 @@ fn restore_file(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// 删除空目录;只含系统垃圾文件(.DS_Store / Thumbs.db / desktop.ini)的也算空。成功返回 true。
-fn remove_empty_dir(dir: &Path) -> bool {
+pub(crate) fn remove_empty_dir(dir: &Path) -> bool {
     const JUNK: [&str; 3] = [".DS_Store", "Thumbs.db", "desktop.ini"];
     let Ok(rd) = fs::read_dir(dir) else { return false };
     let names: Vec<_> = rd.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect();

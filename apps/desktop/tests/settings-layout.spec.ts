@@ -47,6 +47,38 @@ test('settings categories work with keyboard and fit a small desktop window', as
   }
 })
 
+test('media server category and status fit on one line at every text size', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('kiroku-mock-settings-v2', JSON.stringify({
+    library_root: '/mock/library',
+    plex: { enabled: true, url: 'http://127.0.0.1:32400', token: '', naming: false },
+  })))
+  await page.goto('/')
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '设置', exact: true }).click()
+
+  const mediaServer = page.getByRole('tab', { name: '媒体服务器', exact: true })
+  await expect(mediaServer.getByText('开', { exact: true })).toHaveCount(1)
+  for (const width of [960, 720]) {
+    await page.setViewportSize({ width, height: 720 })
+    for (const scale of ['100', '115', '130']) {
+      await page.getByLabel('文字大小', { exact: true }).selectOption(scale)
+      const layout = await mediaServer.evaluate(button => {
+        const label = button.querySelector('.cat-label')!
+        const badge = button.querySelector('.on')!
+        const text = document.createRange()
+        text.selectNodeContents(label)
+        return {
+          lines: text.getClientRects().length,
+          gap: badge.getBoundingClientRect().left - text.getBoundingClientRect().right,
+          endPadding: button.getBoundingClientRect().right - badge.getBoundingClientRect().right,
+        }
+      })
+      expect(layout.lines).toBe(1)
+      expect(layout.gap).toBeGreaterThanOrEqual(8)
+      expect(layout.endPadding).toBeGreaterThanOrEqual(8)
+    }
+  }
+})
+
  test('source shortcut opens and locates the route editors', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('kiroku-mock-settings-v2', JSON.stringify({ library_root: '/mock/library', sources: [{ id: 'xcity', enabled: true, base: 'https://xcity.jp' }] })))
   await page.goto('/')

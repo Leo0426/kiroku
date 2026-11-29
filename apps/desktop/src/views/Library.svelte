@@ -12,6 +12,7 @@
   import CsvExport from '../components/CsvExport.svelte'
   import type { CsvOptions } from '../lib/types'
   import LanguageBatchExport from '../components/LanguageBatchExport.svelte'
+  import ActorBatch from '../components/ActorBatch.svelte'
   import DetailPanel from '../components/DetailPanel.svelte'
   import CardMenu from '../components/CardMenu.svelte'
   import ArtworkEditor from '../components/ArtworkEditor.svelte'
@@ -130,13 +131,12 @@
   // A menu action belongs to the result position it was opened from.
   $effect(() => { queryKey; untrack(closeMenu) })
   let returnFocus: HTMLElement | null = null
-  function closeDetail() {
+  function closeDetail(trigger = returnFocus) {
     sequence++
     open = null
     position = null
     navigationBusy = false
     randomBusy = false
-    const trigger = returnFocus
     returnFocus = null
     void tick().then(() => (trigger?.isConnected ? trigger : searchEl)?.focus())
   }
@@ -253,11 +253,17 @@
     return () => { alive = false; countRequest?.cancel() }
   })
 
-  function clearFilters(text = browser.query.text ?? '') {
-    browser.query = cleanQuery({ text, sort: browser.query.sort, reverse: browser.query.reverse })
+  function resetFilters(text = browser.query.text ?? '', filters: NonNullable<Query['filters']> = []) {
+    browser.query = { ...cleanQuery({ text, sort: browser.query.sort, reverse: browser.query.reverse }), filters }
     browser.scroll = 0
     debounced = text.trim()
     searchEl?.focus()
+  }
+  function filterActor(name: string) {
+    const value = name.trim()
+    if (!value) return
+    closeDetail(searchEl ?? null)
+    resetFilters('', [{ kind: 'actor', value }])
   }
   function clearSearch() {
     browser.query.text = ''
@@ -312,7 +318,7 @@
       {/if}
     {/if}
     {#if tab === 'done'}
-      <div class="controls"><LibraryBrowserControls bind:value={browser} bind:searchEl {facets} onclear={() => clearFilters()} onclearsearch={clearSearch} onrandom={randomPick} {randomBusy} randomDisabled={listLoading || total === 0 || (browser.query.text ?? '').trim() !== debounced} onexport={() => void exportCsv()} exporting={!!exportTask} {exportProgress} onstop={() => void exportTask?.cancel()}/></div>
+      <div class="controls"><LibraryBrowserControls bind:value={browser} bind:searchEl {facets} onclear={() => resetFilters()} onclearsearch={clearSearch} onrandom={randomPick} {randomBusy} randomDisabled={listLoading || total === 0 || (browser.query.text ?? '').trim() !== debounced} onexport={() => void exportCsv()} exporting={!!exportTask} {exportProgress} onstop={() => void exportTask?.cancel()}/></div>
     {/if}
   </header>
 
@@ -323,7 +329,14 @@
       <div class="utility-grid"><div class="utility-block"><h3>导出到其他目录</h3><PackageExport {query}/><CsvExport {query} busy={!!exportTask} onexport={exportCsv} onstop={() => void exportTask?.cancel()}/></div>
         <div class="utility-block"><h3>导回当前媒体库</h3><PackageRestore/></div></div>
     {/key}
-    <div class="utility-grid"><div class="utility-block"><h3>写回影片目录</h3><LanguageBatchExport {query}/></div><div class="utility-block"><h3>文件健康</h3><LibraryHealth onopen={openCard} /></div></div>
+    <div class="utility-grid">
+      <div class="utility-block">
+        <h3>写回影片目录</h3>
+        <LanguageBatchExport {query}/>
+        {#if utilitiesOpen && tab === 'done'}<ActorBatch {query}/>{/if}
+      </div>
+      <div class="utility-block"><h3>文件健康</h3><LibraryHealth onopen={openCard} /></div>
+    </div>
   </div>
   {#key tab}
   <div class="pane" in:rise={{ duration: 280, y: 6 }}>
@@ -344,7 +357,7 @@
       {:else if filtered}
         <Empty icon="search" title="没有匹配的影片" description={debounced ? '可以换个关键词，或重新浏览当前范围内的影片。' : '可以移除上方的单个条件，逐步扩大范围。'}>
           {#if debounced}<button class="btn primary" onclick={clearSearch}>清除关键词</button>{/if}
-          {#if conditions}<button class="btn" class:primary={!debounced} onclick={() => clearFilters('')}>{debounced ? '查看全部影片' : '清除筛选'}</button>{/if}
+          {#if conditions}<button class="btn" class:primary={!debounced} onclick={() => resetFilters('')}>{debounced ? '查看全部影片' : '清除筛选'}</button>{/if}
         </Empty>
       {:else}
         <Empty icon="film" title="媒体库还是空的" description="导入待整理的文件夹,或者从磁盘上已有的 NFO 重建索引。">
@@ -369,7 +382,7 @@
 {/if}
 
 {#if open}
-  <DetailPanel code={open} retryEpoch={posterRetryEpoch} onclose={closeDetail} navigation={position === null ? undefined : { position, total: total ?? 0, busy: navigationBusy, stale: openedVersion !== app.libraryVersion, move: step => void openAt(position! + step) }} />
+  <DetailPanel code={open} retryEpoch={posterRetryEpoch} onclose={closeDetail} onactor={filterActor} navigation={position === null ? undefined : { position, total: total ?? 0, busy: navigationBusy, stale: openedVersion !== app.libraryVersion, move: step => void openAt(position! + step) }} />
 {/if}
 
 <style>
@@ -389,9 +402,9 @@
   .utility-head h2 { font-size:var(--fs-lg); }
   .utility-head p { margin-top:4px; color:var(--text-2); font-size:var(--fs-sm); }
   .utility-grid { display:grid; grid-template-columns:1fr 1fr; }
-  .utility-block { padding:16px 20px; min-width:0; }
+  .utility-block { display:flex; flex-direction:column; gap:var(--s3); padding:16px 20px; min-width:0; }
   .utility-block+ .utility-block { border-left:1px solid var(--line); }
-  .utility-block h3 { margin-bottom:12px; color:var(--text-2); font-size:var(--fs-sm); font-weight:600; }
+  .utility-block h3 { color:var(--text-2); font-size:var(--fs-sm); font-weight:600; }
   /* 分段切换:滑块在两个标签之间弹性滑动 */
   .tabs { position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: var(--r-md); background: var(--surface-2); }
   .tabs .thumb {

@@ -34,7 +34,7 @@ pub(crate) fn identity(path:&Path)->io::Result<String> {
     identity_metadata(&fs::symlink_metadata(path)?)
 }
 pub(crate) fn identity_file(file:&fs::File)->io::Result<String>{identity_metadata(&file.metadata()?)}
-fn identity_metadata(m:&fs::Metadata)->io::Result<String>{
+pub(crate) fn identity_metadata(m:&fs::Metadata)->io::Result<String>{
     if !m.is_file(){return Err(io::Error::other("目标不是普通文件"))}
     #[cfg(unix)] {
         use std::os::unix::fs::MetadataExt;

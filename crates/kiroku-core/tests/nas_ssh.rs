@@ -78,8 +78,13 @@ fn ssh_move_is_linked_exclusive_recoverable_and_mapping_checked() {
         out.done,
         unicode_journal.pending
     );
-    for op in &unicode_plan.ops {
+    for (index, op) in unicode_plan.ops.iter().enumerate() {
         assert!(op.target().exists(), "remote target invisible over SMB");
+        let proof = &unicode_journal.proofs[&index];
+        if matches!(op, Op::WriteFile { .. }) {
+            assert!(proof.published_identity.is_some());
+            assert!(!nas_ops::exists(&proof.stage).unwrap().unwrap());
+        }
     }
     let mut loaded = Journal::load(&unicode_journal.path()).unwrap();
     assert!(loaded.rollback().is_empty());

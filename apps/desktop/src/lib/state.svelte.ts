@@ -12,7 +12,11 @@ export interface ConfirmOptions {
   cancelLabel?: string
 }
 
-type DialogChoice = 'confirm' | 'alternative' | 'dismiss'
+interface DialogOptions extends ConfirmOptions {
+  destructiveLabel?: string
+}
+
+type DialogChoice = 'confirm' | 'destructive' | 'alternative' | 'dismiss'
 
 export type View = 'library' | 'import' | 'history' | 'settings'
 
@@ -44,7 +48,7 @@ class AppStore {
   private rebuildIssue = $state<{ root: string; message: string } | null>(null)
   rebuildMessage = $derived(this.rebuildIssue && this.rebuildIssue.root === this.settings?.library_root ? this.rebuildIssue.message : '')
   /** 当前显示的确认框(同一时间只有一个) */
-  dialog = $state<(ConfirmOptions & { resolve: (choice: DialogChoice) => void }) | null>(null)
+  dialog = $state<(DialogOptions & { resolve: (choice: DialogChoice) => void }) | null>(null)
 
   /** 系统影片/下载目录,用作默认位置与对话框起点 */
   media = $state<MediaDirs | null>(null)
@@ -99,7 +103,7 @@ class AppStore {
     return await this.dialogChoice(opts) === 'confirm'
   }
 
-  private dialogChoice(opts: ConfirmOptions): Promise<DialogChoice> {
+  dialogChoice(opts: DialogOptions): Promise<DialogChoice> {
     if (this.dialog) return Promise.resolve('dismiss')
     return new Promise((resolve) => {
       this.dialog = {
@@ -174,9 +178,8 @@ class AppStore {
    * 返回是否真的换了。
    */
   async chooseLibraryRoot(): Promise<boolean> {
-    // 对话框从系统影片目录打开
-    const dir = await api.pickDirectory('选择媒体库文件夹', this.media?.videos)
-    return dir ? this.adoptLibraryRoot(dir, false) : false
+    const dir = await api.pickDirectory('选择媒体库文件夹', this.settings?.library_root ?? this.media?.videos)
+    return dir && dir !== this.settings?.library_root ? this.adoptLibraryRoot(dir, false) : false
   }
 
   /** 直接使用默认位置(影片目录下的 kiroku),不存在就创建 */

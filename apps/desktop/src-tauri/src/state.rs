@@ -71,6 +71,7 @@ pub struct AppState {
     pub pending: Mutex<crate::pending::PendingCache>,
     pub catalog: Mutex<Option<(String,kiroku_core::catalog::Preview,Settings)>>,
     pub batch_edit: Mutex<Option<PendingLanguageExport>>,
+    pub actor_batch: Mutex<Option<PendingLanguageExport>>,
     pub package_export: Mutex<Option<crate::portability_commands::PendingExport>>,
     pub supplement: Mutex<Option<crate::commands::supplement::Pending>>,
     pub package_restore: Mutex<Option<crate::commands::package_restore::Pending>>,
@@ -98,7 +99,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn writes_library(kind: &str) -> bool {
-    matches!(kind, "supplement-apply" | "apply" | "rollback" | "recovery-preserve" | "repair" | "append" | "revision-save" | "package-restore-apply" | "nfo-export-apply" | "catalog-apply" | "batch-edit-apply" | "maintenance" | "trash")
+    matches!(kind, "supplement-apply" | "apply" | "rollback" | "recovery-preserve" | "repair" | "append" | "revision-save" | "package-restore-apply" | "nfo-export-apply" | "catalog-apply" | "batch-edit-apply" | "actor-batch-apply" | "maintenance" | "trash")
 }
 
 impl AppState {
@@ -110,6 +111,7 @@ impl AppState {
             pending: Mutex::new(crate::pending::PendingCache::default()),
             catalog: Mutex::new(None),
             batch_edit: Mutex::new(None),
+            actor_batch: Mutex::new(None),
             package_export: Mutex::new(None),
             supplement: Mutex::new(None),
             package_restore: Mutex::new(None),

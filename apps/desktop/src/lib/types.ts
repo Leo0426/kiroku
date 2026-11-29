@@ -313,6 +313,7 @@ export interface EventMap {
   /** Progress only; catalog request ownership is established by job:started. */
   'library:catalog': {jobId:number; phase:string; done:number; total:number; code:string}
   'batch:edit': {jobId:number;completed:number;failed:number}
+  'actor:preview': {jobId:number;done:number;total:number}
   'nfo:export': {jobId:number;completed:number;failed:number}
   /** Progress cannot claim a media request; use its matching job:started event. */
   'media:progress': {jobId:number;root:string;code:string;kind:'play'|'reveal';doneBytes:number;totalBytes:number}
@@ -531,6 +532,17 @@ export interface CatalogPreview {token:string; root:string; fingerprint:string; 
 export interface CatalogResult {jobId:number; items:{code:string;dir:string;journalId:string|null;error:string|null}[];cancelled:boolean;indexError:string|null}
 export interface LanguageBatchPreview { token:string; root:string; items:RevisionPreview[] }
 export interface BatchEditPreview { token:string; root:string; items:Pick<RevisionPreview,'code'|'changes'|'warnings'>[] }
+export interface ActorBatchItem {
+  code: string
+  local: number
+  hosted: number
+  ready: number
+  missing: number
+  needsCast: boolean
+  newCast: string[]
+  warnings: string[]
+}
+export interface ActorBatchPreview { token:string; root:string; actionable:number; items:ActorBatchItem[] }
 export interface LanguageBatchResult { jobId:number; results:RevisionResult[]; failed:string[]; cancelled:boolean }
 
 export interface RecoveryEntry {id:string;kind:'partial'|'pending'|'corrupt';codes:string[];pendingOperations:number;message:string;canUndo:boolean;canPreserve?:boolean}
@@ -539,7 +551,7 @@ export interface RecoveryReport {root:string;entries:RecoveryEntry[]}
 /** Unique request ID scopes read cancellation; summaries never authorize undo. */
 export type HistoryRequestId = string
 
-/** 删除影片的结果;missing 表示目录早已不在磁盘上,只清了索引 */
+/** missing 表示目录已缺失，只清理了索引。trashed 统计本次移到废纸篓或永久删除的条目。 */
 export interface TrashResult { missing: boolean; trashed: number }
 
 export interface LibraryPruned {

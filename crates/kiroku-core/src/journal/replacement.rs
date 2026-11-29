@@ -79,17 +79,13 @@ fn owner_stage_loaded(root:&Path,r:&Replacement,owner:&BeforeOwner,journal:&Jour
         .proofs
         .get(&owner.op_index)
         .ok_or_else(|| conflict(&path))?;
-    let expected_stage = r
-        .path
-        .parent()
-        .ok_or_else(|| conflict(&r.path))?
-        .join(format!(
-            ".kiroku-{}-{}.tmp",
-            owner.journal_id, owner.op_index
-        ));
     let target = recorded_path(root, &journal.root, op.target())?;
     let stage = recorded_path(root, &journal.root, &proof.stage)?;
-    if target != r.path || stage != expected_stage || Some(&proof.digest) != r.before.as_ref() {
+    if target != r.path
+        || stage.parent() != r.path.parent()
+        || !stage.file_name().is_some_and(|name| super::matches_anchor_name(name, &owner.journal_id, owner.op_index))
+        || Some(&proof.digest) != r.before.as_ref()
+    {
         return Err(conflict(&path));
     }
     within(root, &stage)?;

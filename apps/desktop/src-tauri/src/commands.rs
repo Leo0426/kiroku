@@ -1,4 +1,5 @@
 pub mod batch;
+pub mod actor_batch;
 use crate::state::{allow_library_assets, emit, AppState, JobGuard, PendingRevision};
 use kiroku_core::{
     journal::{Journal, JournalStatus},
@@ -24,7 +25,7 @@ fn library_change(state: &AppState, root: Option<&str>) -> CmdResult<bool> {
     if changed && state.job_running() {
         return Err("有任务正在运行,请等待完成后再更换媒体库".into());
     }
-    if changed {*state.batch_edit.lock().unwrap_or_else(|e|e.into_inner())=None; *state.catalog.lock().unwrap_or_else(|e|e.into_inner())=None; *state.append.lock().unwrap_or_else(|e|e.into_inner())=None; *state.maintenance.lock().unwrap_or_else(|e|e.into_inner())=None; *state.revision.lock().unwrap_or_else(|e|e.into_inner())=None; *state.artwork.lock().unwrap_or_else(|e|e.into_inner())=None;}
+    if changed {*state.actor_batch.lock().unwrap_or_else(|e|e.into_inner())=None; *state.batch_edit.lock().unwrap_or_else(|e|e.into_inner())=None; *state.catalog.lock().unwrap_or_else(|e|e.into_inner())=None; *state.append.lock().unwrap_or_else(|e|e.into_inner())=None; *state.maintenance.lock().unwrap_or_else(|e|e.into_inner())=None; *state.revision.lock().unwrap_or_else(|e|e.into_inner())=None; *state.artwork.lock().unwrap_or_else(|e|e.into_inner())=None;}
     Ok(changed)
 }
 
@@ -90,7 +91,7 @@ fn persist_locked(state: &AppState, settings: Settings, path: &Path, root_owner:
     kiroku_core::logging::configure(&settings.log);
     *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = settings;
     if scan_changed { state.pending.lock().unwrap_or_else(|e| e.into_inner()).invalidate(); }
-    if config_changed {*state.batch_edit.lock().unwrap_or_else(|e|e.into_inner())=None;let mut session=state.session();session.plans.clear();session.plan_settings=None;*state.append.lock().unwrap_or_else(|e|e.into_inner())=None;*state.maintenance.lock().unwrap_or_else(|e|e.into_inner())=None;}
+    if config_changed {*state.actor_batch.lock().unwrap_or_else(|e|e.into_inner())=None;*state.batch_edit.lock().unwrap_or_else(|e|e.into_inner())=None;let mut session=state.session();session.plans.clear();session.plan_settings=None;*state.append.lock().unwrap_or_else(|e|e.into_inner())=None;*state.maintenance.lock().unwrap_or_else(|e|e.into_inner())=None;}
     Ok(())
 }
 
@@ -1283,32 +1284,72 @@ pub fn reveal(app: AppHandle, state: State<'_, AppState>, code: String, part: Op
 }
 
 // ---------------------------------------------------------------------------
-// 删除:移到系统废纸篓(可在废纸篓里放回),不做永久删除。
-// 「只删资料」移走 NFO / sidecar / 图片等,视频和字幕留在原处;「删除影片和文件」移走整个目录。
+// 海报菜单允许把影片移到废纸篓，或按本次确认的范围直接从磁盘删除。
 // ---------------------------------------------------------------------------
 
-/// 子目录里还有影片元数据时拒绝,避免连带删掉别的影片。
-fn holds_other_movie(dir: &Path) -> std::io::Result<bool> {
+/// 子目录中还有其他影片时，整部影片的删除范围不明确。
+fn check_movie_subdir(dir: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
-        if !entry.file_type()?.is_dir() { continue; }
-        let sub = entry.path();
-        for inner in std::fs::read_dir(&sub)? {
-            let name = inner?.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "kiroku.json" || name.ends_with(".nfo") { return Ok(true); }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name == "kiroku.json" || name.ends_with(".nfo") {
+            return Err(std::io::Error::other("影片目录里还有其他影片，已拒绝删除"));
         }
-        if holds_other_movie(&sub)? { return Ok(true); }
+        if entry.file_type()?.is_dir() {
+            check_movie_subdir(&path)?;
+        }
     }
-    Ok(false)
+    Ok(())
 }
 
-/// 视频和字幕算「文件」,其余(NFO、sidecar、图片、extrafanart 等)算「资料」。
-fn is_media_entry(entry: &std::fs::DirEntry) -> std::io::Result<bool> {
-    if entry.file_type()?.is_dir() { return Ok(false); }
-    let name = entry.file_name().to_string_lossy().into_owned();
-    if name.starts_with("._") { return Ok(false); }
-    let ext = Path::new(&name).extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-    Ok(pipeline::VIDEO_EXT.contains(&ext.as_str()) || kiroku_core::organize::SUB_EXT.contains(&ext.as_str()))
+fn is_media_entry(path: &Path) -> bool {
+    if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._")) { return false; }
+    let ext = path.extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
+    pipeline::VIDEO_EXT.contains(&ext.as_str()) || kiroku_core::organize::SUB_EXT.contains(&ext.as_str())
+}
+
+fn is_metadata_image(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp")
+}
+
+/// 只枚举已识别的资料。图片目录中的自定义文件与子目录留在磁盘上。
+fn collect_permanent_metadata(path: PathBuf, kind: std::fs::FileType, entries: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let name = path.file_name().unwrap_or_default();
+    let artwork_dir = name.eq_ignore_ascii_case("extrafanart") || name.eq_ignore_ascii_case(".actors");
+    if !kind.is_dir() {
+        let metadata_file = name.eq_ignore_ascii_case("kiroku.json")
+            || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nfo"))
+            || is_metadata_image(&path);
+        if (kind.is_file() || kind.is_symlink()) && (metadata_file || (kind.is_symlink() && artwork_dir)) {
+            entries.push(path);
+        }
+        return Ok(());
+    }
+    if !artwork_dir { return Ok(()); }
+    let mut only_images = true;
+    for child in std::fs::read_dir(&path)? {
+        let child = child?;
+        let file_type = child.file_type()?;
+        if (file_type.is_file() || file_type.is_symlink()) && is_metadata_image(&child.path()) {
+            entries.push(child.path());
+        } else {
+            only_images = false;
+        }
+    }
+    if only_images { entries.push(path); }
+    Ok(())
+}
+
+fn remove_permanently(path: &Path, recursive: bool) -> std::io::Result<()> {
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    #[cfg(windows)]
+    if std::os::windows::fs::FileTypeExt::is_symlink_dir(&kind) {
+        return std::fs::remove_dir(path);
+    }
+    if !kind.is_dir() { return std::fs::remove_file(path); }
+    if recursive { std::fs::remove_dir_all(path) } else { std::fs::remove_dir(path) }
 }
 
 /// 删除结果:目录在删除前就已不存在时只清索引。
@@ -1316,42 +1357,62 @@ fn is_media_entry(entry: &std::fs::DirEntry) -> std::io::Result<bool> {
 #[serde(rename_all = "camelCase")]
 pub struct TrashResult { missing: bool, trashed: usize }
 
-/// 校验目录确实是库内、仍属于这个番号的单部影片目录,再交给 `trash`。
-fn trash_movie_dir(root: &Path, dir: &Path, code: &str, keep_media: bool, trash: pipeline::TrashFn) -> CmdResult<TrashResult> {
-    let lexical_inside = dir.starts_with(root) && dir != root && dir.components().all(|c| !matches!(c, std::path::Component::ParentDir));
-    if !lexical_inside { return Err("影片目录不在媒体库内".into()); }
-    match std::fs::symlink_metadata(dir) {
+fn trash_movie_dir(root: &Path, dir: &Path, code: &str, keep_media: bool, permanent: bool, trash: pipeline::TrashFn) -> CmdResult<TrashResult> {
+    let dir_abs = kiroku_core::append::confined_path(root, dir).map_err(|e| e.to_string())?;
+    if dir_abs == root.canonicalize().map_err(|e| e.to_string())? { return Err("不能删除媒体库根目录".into()); }
+    match std::fs::symlink_metadata(&dir_abs) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(TrashResult { missing: true, trashed: 0 }),
         Err(e) => return Err(e.to_string()),
         Ok(_) => {}
     }
-    let (root_abs, dir_abs) = (root.canonicalize().map_err(|e| e.to_string())?, dir.canonicalize().map_err(|e| e.to_string())?);
-    if dir_abs == root_abs || !dir_abs.starts_with(&root_abs) { return Err("影片目录不在媒体库内".into()); }
     let meta = kiroku_core::append::read_meta(&dir_abs).map_err(|e| e.to_string())?;
     if meta.code != code { return Err("磁盘番号已变化，请重建索引后重试".into()); }
-    if holds_other_movie(&dir_abs).map_err(|e| e.to_string())? { return Err("影片目录里还有其他影片，已拒绝删除".into()); }
-    if !keep_media {
-        trash(&dir_abs).map_err(|e| format!("移到废纸篓失败：{e}"))?;
-        return Ok(TrashResult { missing: false, trashed: 1 });
-    }
     let mut entries = vec![];
     for entry in std::fs::read_dir(&dir_abs).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
-        // 链接方式整理的视频要靠 sidecar 解析,资料删掉后链接就成了索引不认的孤儿
-        if is_media_entry(&entry).map_err(|e| e.to_string())? {
-            if entry.file_type().map_err(|e| e.to_string())?.is_symlink() { return Err("这部影片的视频是链接，只删资料会留下失效链接；请改用「删除影片和文件」（只移走链接，不动源文件）".into()); }
-        } else { entries.push(entry.path()); }
+        let path = entry.path();
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if kind.is_dir() {
+            check_movie_subdir(&path).map_err(|e| e.to_string())?;
+        } else if keep_media && is_media_entry(&path) {
+            // 链接方式整理的视频要靠 sidecar 解析，资料删掉后链接就成了索引不认的孤儿。
+            if kind.is_symlink() { return Err("这部影片的媒体文件是链接。请改用「删除影片和文件」以删除链接并保留源文件".into()); }
+            continue;
+        }
+        if keep_media {
+            if permanent { collect_permanent_metadata(path, kind, &mut entries).map_err(|e| e.to_string())?; }
+            else { entries.push(path); }
+        }
     }
+    let action = if permanent { "永久删除" } else { "移到废纸篓" };
+    let remove = |path: &Path| -> std::io::Result<()> {
+        let parent = path.parent().ok_or_else(|| std::io::Error::other("删除路径没有父目录"))?;
+        kiroku_core::append::confined_path(root, parent)?;
+        if permanent { remove_permanently(path, !keep_media) } else { trash(path) }
+    };
+    if !keep_media {
+        remove(&dir_abs).map_err(|e| {
+            if permanent { format!("永久删除未完成，目录中可能已有部分文件被删除：{e}") }
+            else { format!("{action}失败：{e}") }
+        })?;
+        return Ok(TrashResult { missing: false, trashed: 1 });
+    }
+    // 保留影片身份到最后，遇到只读文件等错误时仍能从海报墙重试。
+    entries.sort_by_key(|p| {
+        if p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("kiroku.json")) { 2 }
+        else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("nfo")) { 1 }
+        else { 0 }
+    });
     let mut trashed = 0;
     for path in &entries {
-        trash(path).map_err(|e| format!("已移走 {trashed} 项资料，{} 移到废纸篓失败：{e}", path.display()))?;
+        remove(path).map_err(|e| format!("已{action} {trashed} 项资料，{} {action}失败：{e}", path.display()))?;
         trashed += 1;
     }
     Ok(TrashResult { missing: false, trashed })
 }
 
 #[tauri::command]
-pub async fn library_trash(app: AppHandle, state: State<'_, AppState>, code: String, keep_media: bool) -> CmdResult<TrashResult> {
+pub async fn library_trash(app: AppHandle, state: State<'_, AppState>, code: String, keep_media: bool, permanent: Option<bool>) -> CmdResult<TrashResult> {
     let (id, _) = state.begin_job("trash")?;
     let guard = JobGuard { app: app.clone(), id };
     let root = state.library_root().ok_or("请先设置媒体库目录")?;
@@ -1361,11 +1422,16 @@ pub async fn library_trash(app: AppHandle, state: State<'_, AppState>, code: Str
         let state = app.state::<AppState>();
         let detail = with_lib(&state, |lib| lib.get(&code))?.ok_or("影片不在媒体库中")?;
         let dir = PathBuf::from(detail.dir);
-        let result = trash_movie_dir(&root, &dir, &code, keep_media, pipeline::trash_to_system);
+        let result = trash_movie_dir(&root, &dir, &code, keep_media, permanent.unwrap_or(false), pipeline::trash_to_system);
         // 部分资料已移走时也要刷新索引
         let index = reindex(&app, std::slice::from_ref(&dir));
         let result = result?;
-        index.map_err(|e| format!("已移到废纸篓，但索引更新失败：{e}"))?;
+        index.map_err(|e| {
+            let outcome = if result.missing { "影片文件夹已不存在".into() }
+                else if permanent == Some(true) { format!("已永久删除 {} 项", result.trashed) }
+                else { format!("已将 {} 项移到废纸篓", result.trashed) };
+            format!("{outcome}，媒体库索引更新失败：{e}")
+        })?;
         Ok::<_, String>((result, root, dir))
     })
     .await
@@ -1389,6 +1455,22 @@ mod tests {
         std::fs::write(dir.join(format!("{code}.mp4")), b"video").unwrap();
     }
 
+    fn no_volume_trash(_: &Path) -> std::io::Result<()> {
+        Err(std::io::Error::other("卷没有废纸篓"))
+    }
+
+    #[test]
+    fn permanent_movie_removal_works_on_a_volume_without_trash() {
+        let library = tempfile::tempdir().unwrap();
+        let target = library.path().join("ABC-123");
+        movie(&target, "ABC-123");
+        let failure = trash_movie_dir(library.path(), &target, "ABC-123", false, false, no_volume_trash).unwrap_err();
+        assert!(failure.contains("卷没有废纸篓"));
+        assert!(target.join("ABC-123.mp4").is_file());
+        trash_movie_dir(library.path(), &target, "ABC-123", false, true, |_| panic!("直接删除调用了废纸篓")).unwrap();
+        assert!(!target.exists());
+    }
+
     #[test]
     fn trashing_a_movie_only_accepts_its_own_directory_inside_the_library() {
         let temporary = tempfile::tempdir().unwrap();
@@ -1396,20 +1478,20 @@ mod tests {
         let target = root.join("Actor").join("ABC-123");
         movie(&target, "ABC-123");
         for keep in [false, true] {
-            assert!(trash_movie_dir(&root, &root, "ABC-123", keep, fake_trash).is_err(), "库根目录不能删");
-            assert!(trash_movie_dir(&root, &target, "XYZ-001", keep, fake_trash).unwrap_err().contains("番号"));
+            assert!(trash_movie_dir(&root, &root, "ABC-123", keep, false, fake_trash).is_err(), "库根目录不能删");
+            assert!(trash_movie_dir(&root, &target, "XYZ-001", keep, false, fake_trash).unwrap_err().contains("番号"));
         }
         let outside = temporary.path().join("outside");
         movie(&outside, "ABC-123");
-        assert!(trash_movie_dir(&root, &outside, "ABC-123", false, fake_trash).is_err(), "库外目录不能删");
-        assert!(trash_movie_dir(&root, &root.join("Actor/../../outside"), "ABC-123", false, fake_trash).is_err(), "越界路径不能删");
+        assert!(trash_movie_dir(&root, &outside, "ABC-123", false, false, fake_trash).is_err(), "库外目录不能删");
+        assert!(trash_movie_dir(&root, &root.join("Actor/../../outside"), "ABC-123", false, false, fake_trash).is_err(), "越界路径不能删");
         let parent = root.join("Actor");
         std::fs::write(parent.join("kiroku.json"), serde_json::to_vec(&kiroku_core::Metadata { code: "PAR-001".into(), ..Default::default() }).unwrap()).unwrap();
-        assert!(trash_movie_dir(&root, &parent, "PAR-001", false, fake_trash).unwrap_err().contains("其他影片"));
-        trash_movie_dir(&root, &target, "ABC-123", false, fake_trash).unwrap();
+        assert!(trash_movie_dir(&root, &parent, "PAR-001", false, false, fake_trash).unwrap_err().contains("其他影片"));
+        trash_movie_dir(&root, &target, "ABC-123", false, false, fake_trash).unwrap();
         assert!(!target.exists() && parent.exists() && outside.exists());
         // 目录已在库外被删掉:只清索引
-        assert!(trash_movie_dir(&root, &target, "ABC-123", false, fake_trash).unwrap().missing);
+        assert!(trash_movie_dir(&root, &target, "ABC-123", false, false, fake_trash).unwrap().missing);
     }
 
     #[test]
@@ -1422,12 +1504,78 @@ mod tests {
         std::fs::create_dir(target.join("extrafanart")).unwrap();
         let library = Library::open(&root).unwrap();
         library.reindex_dir(&target).unwrap();
-        let result = trash_movie_dir(&root, &target, "ABC-123", true, fake_trash).unwrap();
+        let result = trash_movie_dir(&root, &target, "ABC-123", true, true, no_volume_trash).unwrap();
         assert_eq!(result.trashed, 4);
         let mut left: Vec<_> = std::fs::read_dir(&target).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
         assert_eq!(left, ["ABC-123.mp4", "ABC-123.zh.srt"]);
         assert_eq!(library.reindex_dir(&target).unwrap(), None, "资料删掉后移出索引");
+    }
+
+    #[test]
+    fn permanent_metadata_removal_preserves_other_files_even_in_artwork_directories() {
+        let library = tempfile::tempdir().unwrap();
+        let target = library.path().join("ABC-123");
+        movie(&target, "ABC-123");
+        for dir in ["subtitles", ".actors", "extrafanart"] { std::fs::create_dir(target.join(dir)).unwrap(); }
+        let preserved = ["notes.txt", "alternate.m4v", "preview.webm", "translated.smi", "subtitles/zh.srt", "extrafanart/notes.txt"];
+        for file in preserved { std::fs::write(target.join(file), b"keep").unwrap(); }
+        for image in ["extrafanart/fanart1.jpg", ".actors/Actor.png"] { std::fs::write(target.join(image), b"image").unwrap(); }
+        trash_movie_dir(library.path(), &target, "ABC-123", true, true, no_volume_trash).unwrap();
+        for file in preserved { assert_eq!(std::fs::read(target.join(file)).unwrap(), b"keep"); }
+        assert!(!target.join(".actors").exists() && !target.join("extrafanart/fanart1.jpg").exists());
+        assert!(!target.join("kiroku.json").exists());
+    }
+
+    #[test]
+    fn metadata_removal_preserves_identity_after_a_partial_failure() {
+        let library = tempfile::tempdir().unwrap();
+        let target = library.path().join("ABC-123");
+        movie(&target, "ABC-123");
+        std::fs::write(target.join("ABC-123.nfo"), b"metadata").unwrap();
+        std::fs::write(target.join("poster.jpg"), b"image").unwrap();
+        let failure = trash_movie_dir(library.path(), &target, "ABC-123", true, false, |p| {
+            if p.extension().is_some_and(|e| e == "nfo") { return Err(std::io::Error::other("只读")); }
+            fake_trash(p)
+        }).unwrap_err();
+        assert!(failure.contains("1 项资料") && failure.contains("只读"));
+        assert!(!target.join("poster.jpg").exists());
+        assert!(target.join("kiroku.json").is_file());
+        assert_eq!(trash_movie_dir(library.path(), &target, "ABC-123", true, true, no_volume_trash).unwrap().trashed, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permanent_movie_removal_confines_the_directory_and_unlinks_only_entries() {
+        use std::os::unix::fs::symlink;
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("library");
+        let target = root.join("group/ABC-123");
+        movie(&target, "ABC-123");
+        let alias = temporary.path().join("library-alias");
+        symlink(&root, &alias).unwrap();
+        symlink(&target, root.join("redirect")).unwrap();
+        symlink(root.join("group"), root.join("redirect-group")).unwrap();
+        for dir in [alias.join("redirect"), alias.join("redirect-group/ABC-123")] {
+            assert!(trash_movie_dir(&alias, &dir, "ABC-123", false, true, no_volume_trash).is_err());
+            assert!(target.join("kiroku.json").exists());
+        }
+
+        let source = temporary.path().join("source");
+        movie(&source, "SRC-123");
+        symlink(&source, target.join("extrafanart")).unwrap();
+        symlink(source.join("missing.jpg"), target.join("poster.jpg")).unwrap();
+        let result = trash_movie_dir(&alias, &alias.join("group/ABC-123"), "ABC-123", true, true, no_volume_trash).unwrap();
+        assert_eq!(result.trashed, 3);
+        assert!(source.join("kiroku.json").is_file());
+        movie(&target, "ABC-123");
+        let media_link = target.join("alternate.mp4");
+        symlink(source.join("SRC-123.mp4"), &media_link).unwrap();
+        let real_target = target.canonicalize().unwrap();
+        assert!(trash_movie_dir(&alias, &real_target, "ABC-123", true, true, no_volume_trash).unwrap_err().contains("链接"));
+        assert!(target.join("kiroku.json").is_file() && media_link.is_symlink());
+        trash_movie_dir(&alias, &real_target, "ABC-123", false, true, no_volume_trash).unwrap();
+        assert!(!target.exists() && source.join("SRC-123.mp4").is_file());
     }
 
     #[test]

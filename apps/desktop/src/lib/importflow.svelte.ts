@@ -32,6 +32,7 @@ class ImportFlow {
   private sourceDraft = $state<ImportSource[] | null>(null)
   sources = $derived(this.sourceDraft ?? (app.settings?.source_dirs ?? []).map((path): ImportSource => ({ path, kind: 'dir' })))
   readingSources = $state(0)
+  changingDestination = $state(false)
   error = $state<string | null>(null)
 
   items = $state<ScanItem[]>([])
@@ -87,8 +88,9 @@ class ImportFlow {
   foundIds = $derived(this.recognized.filter((i) => this.statuses[i.code!.id]?.kind === 'found').map((i) => i.id))
   selectedCount = $derived(this.plans.filter((p) => this.picked[p.itemId] && !p.conflict && p.actions?.length !== 0).length)
   conflictCount = $derived(this.plans.filter((p) => p.conflict).length)
-  private taskBusy = $derived(this.savingRules || this.scanRunning || this.correctingCode || this.scrape.running || this.apply.running || this.planning || !!this.undoing)
+  private taskBusy = $derived(this.changingDestination || this.savingRules || this.scanRunning || this.correctingCode || this.scrape.running || this.apply.running || this.planning || !!this.undoing)
   busy = $derived(this.taskBusy || this.readingSources > 0)
+  canChangeDestination = $derived(!this.busy && !this.editingRules && !app.rebuild.running && (this.step === 'source' || this.step === 'plan'))
   /** 只在选择来源步骤且没有任务时接收拖入,避免打断进行中的一批 */
   canAcceptDrop = $derived(!this.taskBusy && this.step === 'source')
 
@@ -333,6 +335,23 @@ class ImportFlow {
       }
     } catch (e) {
       app.toast('error', `无法选择待整理来源：${e}`, 5000)
+    }
+  }
+
+  async changeDestination() {
+    if (!this.canChangeDestination) return
+    const previous = app.settings?.library_root
+    this.changingDestination = true
+    try {
+      await app.chooseLibraryRoot()
+    } catch (e) {
+      app.toast('error', `无法选择目标文件夹：${e}`, 5000)
+    } finally {
+      this.changingDestination = false
+    }
+    if (app.settings?.library_root !== previous) {
+      this.reset('reselectSources')
+      app.toast('ok', '已切换媒体库')
     }
   }
 

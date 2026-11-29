@@ -115,13 +115,16 @@ export interface Api extends PackageExportApi {
   libraryPruneMissing(root: string, automatic: boolean, requestId?: string, removeMissing?: string[]): Promise<LibraryPruned>
   libraryGet(code: string): Promise<MovieDetail | null>
   actorImage(code: string, url: string, revisionToken?: string, actorName?: string): Promise<import('./types').ActorImage>
-  /** 移到系统废纸篓并移出索引。keepMedia:只移走资料(NFO/图片等),视频和字幕留下;否则整个影片目录 */
-  libraryTrash(code: string, keepMedia: boolean): Promise<TrashResult>
+  /** 删除影片目录，keepMedia 为真时保留视频和字幕。默认移到废纸篓，permanent 为真时直接删除。 */
+  libraryTrash(code: string, keepMedia: boolean, permanent?: boolean): Promise<TrashResult>
   repairImagesStart(code: string): Promise<number>
   metadataSourceCandidates(code: string): Promise<Record<string, SourceCandidate[]>>
   batchEditPreview(codes:string[],edit:import('./types').BatchEdit,requestId?:string):Promise<import('./types').BatchEditPreview>
   batchEditDiscard(token:string):Promise<void>
   batchEditApply(token:string,root:string,requestId?:string):Promise<import('./types').BatchEditResult>
+  actorBatchPreview(codes:string[],findSources:boolean,requestId?:string):Promise<import('./types').ActorBatchPreview>
+  actorBatchDiscard(token:string):Promise<void>
+  actorBatchApply(token:string,root:string,requestId?:string):Promise<import('./types').BatchEditResult>
   nfoExportPreview(codes:string[],language:NfoLanguage,requestId?:string):Promise<LanguageBatchPreview>
   nfoExportApply(token:string,root:string,requestId?:string):Promise<LanguageBatchResult>
   templatePreview(directory:string,file:string): Promise<TemplatePreview>
@@ -211,7 +214,7 @@ async function tauriApi(): Promise<Api> {
     libraryPruneMissing: (root, automatic, requestId, removeMissing) => invoke('library_prune_missing', { root, automatic, requestId, removeMissing }),
     libraryGet: (code) => invoke('library_get', { code }),
     actorImage: (code, url, revisionToken, actorName) => invoke('actor_image', { code, url, revisionToken, actorName }),
-    libraryTrash: (code, keepMedia) => invoke('library_trash', { code, keepMedia }),
+    libraryTrash: (code, keepMedia, permanent = false) => invoke('library_trash', { code, keepMedia, permanent }),
     supplementPreview: (code,itemId,requestId) => invoke('supplement_preview',{code,itemId,requestId}),
     supplementApply: (token,kinds,requestId) => invoke('supplement_apply',{token,kinds,requestId}),
     repairImagesStart: (code) => invoke('repair_images_start', { code }),
@@ -219,6 +222,9 @@ async function tauriApi(): Promise<Api> {
     batchEditPreview: (codes,edit,requestId) => invoke('batch_edit_preview',{codes,edit,requestId}),
     batchEditApply: (token,root,requestId) => invoke('batch_edit_apply',{token,root,requestId}),
     batchEditDiscard: (token) => invoke('batch_edit_discard',{token}),
+    actorBatchPreview: (codes,findSources,requestId) => invoke('actor_batch_preview',{codes,findSources,requestId}),
+    actorBatchApply: (token,root,requestId) => invoke('actor_batch_apply',{token,root,requestId}),
+    actorBatchDiscard: (token) => invoke('actor_batch_discard',{token}),
     nfoExportPreview:(codes,language,requestId)=>invoke('nfo_export_preview',{codes,language,requestId}),
     nfoExportApply:(token,root,requestId)=>invoke('nfo_export_apply',{token,root,requestId}),
     templatePreview: (directory,file) => invoke('template_preview', {directory,file}),

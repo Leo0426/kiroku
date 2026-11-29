@@ -40,6 +40,10 @@ fn absolute(base: &str, href: &str) -> String {
 
 /// 详情页 → 部分元数据。`base` 用于把相对图片路径补全。
 pub fn parse_detail(html: &str, base: &str) -> Result<PartialMetadata, SourceError> {
+    parse_detail_numbered(html, base, None)
+}
+
+fn parse_detail_numbered(html: &str, base: &str, expected: Option<&Code>) -> Result<PartialMetadata, SourceError> {
     let doc = Html::parse_document(html);
     let h3 = doc.select(&sel("div.container h3")).next().ok_or(SourceError::NotFound)?;
     let full = squash(&h3.text().collect::<String>());
@@ -48,6 +52,7 @@ pub fn parse_detail(html: &str, base: &str) -> Result<PartialMetadata, SourceErr
     let Some(title) = title else { return Err(SourceError::Parse("title not found".into())) };
 
     let mut m = PartialMetadata { title: Some(title.clone()), original_title: Some(title), ..Default::default() };
+    let mut reported_number = full.split_whitespace().next().map(str::to_owned);
 
     for p in doc.select(&sel("div.info > p")) {
         let Some(label) = p.select(&sel("span.header")).next() else { continue };
@@ -56,6 +61,7 @@ pub fn parse_detail(html: &str, base: &str) -> Result<PartialMetadata, SourceErr
         let link_text = || p.select(&sel("a")).next().map(|a| squash(&a.text().collect::<String>()));
         let plain = || squash(&p.text().collect::<String>()).replacen(&squash(&label.text().collect::<String>()), "", 1).trim().to_string();
         match name {
+            "識別碼" | "识别码" => reported_number = plain().split_whitespace().next().map(str::to_owned),
             "發行日期" | "发行日期" => m.release_date = Some(plain()).filter(|s| !s.is_empty()),
             "長度" | "长度" => m.runtime_min = plain().chars().filter(char::is_ascii_digit).collect::<String>().parse().ok(),
             "導演" | "导演" => m.directors = link_text().into_iter().collect(),
@@ -64,6 +70,12 @@ pub fn parse_detail(html: &str, base: &str) -> Result<PartialMetadata, SourceErr
             "系列" => m.series = link_text(),
             _ => {}
         }
+    }
+    if let Some(code) = expected {
+        let matches = reported_number.as_deref().is_some_and(|number| {
+            crate::parse_code(number).is_some_and(|found| found.search_key() == code.search_key())
+        });
+        if !matches { return Err(SourceError::NotFound); }
     }
 
     m.tags = doc
@@ -110,7 +122,7 @@ impl Source for JavBus {
                 if page.url.contains("driver-verify") {
                     return Err(SourceError::Blocked("age verification".into()));
                 }
-                let mut m = parse_detail(&page.body, &self.base)?;
+                let mut m = parse_detail_numbered(&page.body, &self.base, Some(code))?;
                 m.source_url = Some(page.url);
                 m.external_id = Some(code.search_key());
                 Ok(m)
@@ -172,5 +184,12 @@ mod tests {
     #[test]
     fn missing_page_is_not_found() {
         assert!(parse_detail(MISSING, "https://www.javbus.com").is_err());
+    }
+
+    #[test]
+    fn numbered_fetch_rejects_a_different_movie_on_the_requested_page() {
+        let expected = crate::parse_code("ABC-002").unwrap();
+        assert!(matches!(parse_detail_numbered(DETAIL, "https://www.javbus.com", Some(&expected)),
+            Err(SourceError::NotFound)));
     }
 }

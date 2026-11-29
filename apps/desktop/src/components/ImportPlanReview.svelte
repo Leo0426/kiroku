@@ -106,7 +106,9 @@
               </form>
             {/if}
             {#if p.existingMovie || p.conflict === 'targetExists' || p.newVersion}
-              <SupplementFiles code={p.code} itemId={p.itemId} onbusy={busy=>supplementBusy=busy} onsaved={() => void flow.buildPlan()} />
+              <div inert={flow.changingDestination}>
+                <SupplementFiles code={p.code} itemId={p.itemId} onbusy={busy=>supplementBusy=busy} onsaved={() => void flow.buildPlan()} />
+              </div>
             {/if}
             {#if p.conflict}
               <button class="btn sm" disabled={flow.busy || supplementBusy || flow.skipped[p.itemId]} onclick={() => { flow.skipped[p.itemId] = true; flow.picked[p.itemId] = false; expanded = null }}>跳过此项</button>

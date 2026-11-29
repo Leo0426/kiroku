@@ -2702,7 +2702,7 @@ mod tests {
         let t=tempfile::tempdir().unwrap();let root=t.path().join("lib");fs::create_dir(&root).unwrap();
         let from=t.path().join("ABC-123.mp4");let mut f=fs::File::create(&from).unwrap();for _ in 0..2048{f.write_all(&[12;65536]).unwrap();}drop(f);
         let scan=scanned(&[t.path().to_path_buf()],Some(&root));let pairs=scan.items.iter().map(|item|(item,item.code.as_ref().unwrap())).collect::<Vec<_>>();
-        let plans=build_plans(&pairs,&HashMap::from([("ABC-123".into(),meta("ABC-123"))]),&root,"{code}",PlanOpts::default());
+        let plans=build_plans(&pairs,&HashMap::from([("ABC-123".into(),meta("ABC-123"))]),&root,"{code}",PlanOpts { mode: crate::placement::OrganizeMode::Copy, ..Default::default() });
         let cancel=CancellationToken::new();let client=http();let (tx,rx)=tokio::sync::oneshot::channel();let tx=std::sync::Mutex::new(Some(tx));
         let progress=|event:ApplyProgress|{if event.phase==ApplyPhase::Organize && event.done==0 {if let Some(tx)=tx.lock().unwrap().take(){let _=tx.send(());}}};
         let (out,())=tokio::join!(apply_with_progress(plans,&client,&root,None,&cancel,&|_|{},&progress),async {rx.await.unwrap();tokio::time::sleep(std::time::Duration::from_millis(20)).await;cancel.cancel();});

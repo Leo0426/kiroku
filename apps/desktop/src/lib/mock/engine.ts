@@ -413,6 +413,39 @@ function projectText(input:Metadata){
 }
 let languageBatch:import('../types').LanguageBatchPreview|null=null,languageSettings:Settings|null=null
 let editBatch:import('../types').LanguageBatchPreview|null=null,editSettings:Settings|null=null
+let avatarBatch: { token:string; root:string; settings:Settings; items:RevisionPreview[] } | null = null
+
+async function applyRevisionBatch(jobId:number, root:string, items:RevisionPreview[], captured:Settings) {
+  const results:import('../types').RevisionResult[]=[],failed:string[]=[],skipped:string[]=[]
+  for(const preview of items){
+    await sleep(40)
+    if(job?.cancelled)break
+    if(JSON.stringify(preview.before)===JSON.stringify(preview.after)){skipped.push(preview.code);continue}
+    try{
+      const detail=await mockApi.libraryGet(preview.code)
+      if(!detail||detail.dir!==preview.dir||JSON.stringify(detail.meta)!==JSON.stringify(preview.before))throw '预览后磁盘内容已变化'
+      if(JSON.stringify(captured)!==JSON.stringify(settings))throw '设置已变化，请重新预览'
+      const movie=movies.find(m=>m.code===preview.code)!,journalId=`batch-${Date.now()}-${jobId}-${results.length}`
+      history.unshift({id:journalId,ts:Date.now(),status:'applied',itemCount:1,opCount:2,codes:[preview.code],trashed:0,pendingOperations:0,error:null,added:[],revision:{root,code:preview.code,before:clone(preview.before),after:clone(preview.after),movie:clone(movie)}})
+      originalDirs.set(preview.code,detail.dir)
+      edited.set(preview.code,clone(preview.after))
+      movie.tags=[...preview.after.tags];movie.favorite=!!preview.after.favorite
+      results.push({jobId,root,code:preview.code,journalId,error:null,indexError:null})
+      emitMock('library:changed',{jobId})
+    }catch(e){failed.push(`${preview.code}：${e}`)}
+    emitMock('batch:edit',{jobId,completed:results.length,failed:failed.length})
+  }
+  return {jobId,results,failed,skipped,cancelled:job?.cancelled??false}
+}
+
+function mockAvatarCandidates(meta:Metadata,contentType:ContentType) {
+  const route=sourceRoute(meta.code,contentType)
+  return route.filter(site=>site==='javbus'||site==='avbase').flatMap(site=>{
+    const snapshot=meta.raw_sources?.[site]
+    return snapshot?.code===meta.code ? [snapshot.fields.actors??[]] : []
+  })
+}
+
 const pendingCache = new Map<string, { key: string; at: number; value: PendingList | PendingSummary }>()
 let pendingRequest: { requestId: string; id: number } | null = null
 void listen('library:changed', () => pendingCache.clear())
@@ -1353,19 +1386,77 @@ export const mockApi: Api = {
     if(p){editBatch=null;editSettings=null}
     try{
      if(!p||p.token!==token||p.root!==root||JSON.stringify(captured)!==JSON.stringify(settings))throw '预览已过期，请重新预览'
-     const results:import('../types').RevisionResult[]=[],failed:string[]=[],skipped:string[]=[]
-     for(const preview of p.items){await sleep(40);if(job?.cancelled)break
-      if(JSON.stringify(preview.before)===JSON.stringify(preview.after)){skipped.push(preview.code);continue}
-      try{const detail=await mockApi.libraryGet(preview.code);if(!detail||detail.dir!==preview.dir||JSON.stringify(detail.meta)!==JSON.stringify(preview.before))throw '预览后磁盘内容已变化'
-       if(JSON.stringify(captured)!==JSON.stringify(settings))throw '设置已变化，请重新预览'
-       const m=movies.find(m=>m.code===preview.code)!,journalId=`batch-${Date.now()}-${jobId}-${results.length}`
-       history.unshift({id:journalId,ts:Date.now(),status:'applied',itemCount:1,opCount:2,codes:[preview.code],trashed:0,pendingOperations:0,error:null,added:[],revision:{root,code:preview.code,before:clone(preview.before),after:clone(preview.after),movie:clone(m)}})
-       originalDirs.set(preview.code,detail.dir);edited.set(preview.code,clone(preview.after));m.tags=[...preview.after.tags];m.favorite=!!preview.after.favorite;results.push({jobId,root,code:preview.code,journalId,error:null,indexError:null})
-       emitMock('library:changed',{jobId});emitMock('batch:edit',{jobId,completed:results.length,failed:failed.length})
-      }catch(e){failed.push(`${preview.code}：${e}`)}
-     }
-     return {jobId,results,failed,skipped,cancelled:job?.cancelled??false}
+     return await applyRevisionBatch(jobId,root,p.items,captured!)
     }finally{end()}
+  },
+  async actorBatchPreview(codes,findSources,requestId) {
+    const jobId=begin(requestId)
+    avatarBatch=null
+    try {
+      const cfg=settings.actor_hosting
+      if(!cfg.enabled)throw '请先在设置 → 媒体服务器中启用演员头像托管'
+      if(!cfg.directory||!/^https?:\/\//.test(cfg.base_url))throw '请填写头像保存目录和 HTTP(S) URL 前缀'
+      if(!codes.length)throw '当前范围没有影片'
+      const captured=clone(settings),root=settings.library_root??'/Library',token=String(jobId)
+      const items:import('../types').ActorBatchItem[]=[],updates:RevisionPreview[]=[]
+      const unique=[...new Set(codes)].sort()
+      for(const code of unique){
+        if(job?.cancelled)throw '已取消'
+        const item={code,local:0,hosted:0,ready:0,missing:0,needsCast:false,newCast:[] as string[],warnings:[] as string[]}
+        const detail=await mockApi.libraryGet(code)
+        if(detail){
+          const before=detail.meta,after=clone(before)
+          item.needsCast=!before.actors.length
+          const available=detail.localActorNames??[]
+          if(findSources&&!before.locked_fields?.includes('actors')){
+            const candidates=mockAvatarCandidates(before,(detail.contentType??'censored') as ContentType)
+            if(item.needsCast){
+              after.actors=clone(candidates.find(cast=>cast.length&&new Set(cast.map(a=>a.name)).size===cast.length)??[])
+              item.newCast=after.actors.map(actor=>actor.name)
+            }else{
+              for(const actor of after.actors){
+                if(actor.thumb||available.includes(actor.name))continue
+                const matched=candidates.map(cast=>cast.filter(a=>a.name===actor.name))
+                const urls=new Set(matched.flat().flatMap(a=>a.thumb?[a.thumb]:[]))
+                if(matched.some(a=>a.length>1)||urls.size>1)item.warnings.push(`${actor.name}：同名或头像来源不一致，请手动核对`)
+                else if(urls.size)actor.thumb=[...urls][0]
+              }
+            }
+          }
+          for(const actor of after.actors){
+            const local=available.includes(actor.name)
+            if(local)item.local++
+            if(!actor.thumb){if(!local)item.missing++;continue}
+            const hash=await crypto.subtle.digest('SHA-256', new TextEncoder().encode(actor.thumb))
+            const file=Array.from(new Uint8Array(hash),b=>b.toString(16).padStart(2,'0')).join('')+'.png'
+            const hosted=after.hosted_actor_images??={}
+            const url=cfg.base_url.replace(/\/+$/,'')+'/'+(hosted[actor.thumb]?.file??file)
+            if(hosted[actor.thumb]?.url===url){item.hosted++;continue}
+            hosted[actor.thumb]={file:hosted[actor.thumb]?.file??file,url}
+            item.ready++
+          }
+          if(item.ready||item.newCast.length)updates.push({token,root,code,dir:detail.dir,before:clone(before),after,changes:[]})
+        }else item.warnings.push('影片不在媒体库中')
+        items.push(item)
+        emitMock('actor:preview',{jobId,done:items.length,total:unique.length})
+      }
+      if(job?.cancelled)throw '已取消'
+      if(JSON.stringify(settings)!==JSON.stringify(captured))throw '设置已变化，请重新预览'
+      if(updates.length)avatarBatch={token,root,settings:captured,items:updates}
+      return {token,root,actionable:updates.length,items}
+    }finally{end()}
+  },
+  async actorBatchApply(token,root,requestId) {
+    const jobId=begin(requestId)
+    const batch=avatarBatch?.token===token?avatarBatch:null
+    if(batch)avatarBatch=null
+    try{
+      if(!batch||batch.root!==root||JSON.stringify(batch.settings)!==JSON.stringify(settings))throw '预览已过期，请重新预览'
+      return await applyRevisionBatch(jobId,root,batch.items,batch.settings)
+    }finally{end()}
+  },
+  async actorBatchDiscard(token) {
+    if(avatarBatch?.token===token)avatarBatch=null
   },
   async templatePreview(directory,file) {
     const {previewTemplate}=await import('../template-preview')
@@ -1661,14 +1752,14 @@ export const mockApi: Api = {
     return id
   },
 
-  async libraryTrash(code, keepMedia) {
+  async libraryTrash(code, keepMedia, permanent = false) {
     const id = begin()
     try {
       await sleep(120)
       const i = movies.findIndex((m) => m.code === code)
       if (i < 0) throw '影片不在媒体库中'
       movies.splice(i, 1)
-      console.info('[mock] trash', code, keepMedia ? 'metadata' : 'all')
+      console.info(permanent ? '[mock] permanently delete' : '[mock] trash', code, keepMedia ? 'metadata' : 'all')
       emitMock('library:changed', { jobId: id })
       return { missing: false, trashed: keepMedia ? 3 : 1 }
     } finally { end() }

@@ -28,6 +28,16 @@ pub(super) fn file_digest_checked(path: &Path, cancel: &dyn Fn() -> bool) -> io:
     Ok(format!("{:x}", hash.finalize()))
 }
 
+/// Hardlink creation and removal change ctime, so use stable identity, length and mtime.
+pub(super) fn move_stamp(meta: &fs::Metadata) -> io::Result<String> {
+    Ok(format!(
+        "{}:{}:{:?}",
+        crate::durable_fs::identity_metadata(meta)?,
+        meta.len(),
+        meta.modified()?,
+    ))
+}
+
 pub(super) fn verified(path: &Path, proof: &Proof) -> io::Result<bool> {
     verified_checked(path, proof, &|| false)
 }
@@ -37,6 +47,9 @@ pub(super) fn verified_checked(
     cancel: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
     crate::append::check_stopped(cancel)?;
+    if let Some(expected) = &proof.move_stamp {
+        return Ok(move_stamp(&fs::symlink_metadata(path)?)? == *expected);
+    }
     if let Some(source) = &proof.link {
         return Ok(
             fs::symlink_metadata(path)?.file_type().is_symlink() && fs::read_link(path)? == *source
@@ -107,7 +120,15 @@ impl Proof {
     }
     /// Called only after undo progress is durable. Cleanup failure keeps evidence.
     pub(super) fn cleanup(&self, root: &Path, op: &Op) {
-        if self.remote_for(op.target()) {
+        if self.disposable_stage_identity.is_some() {
+            let mut parent = self.stage.parent();
+            while let Some(dir) = parent {
+                if dir == root || !dir.starts_with(root) || !organize::remove_empty_dir(dir) {
+                    break;
+                }
+                parent = dir.parent();
+            }
+        } else if self.remote_for(op.target()) {
             let anchor = op.source().unwrap_or(&self.stage);
             if self.remove(&self.stage, anchor).is_err() {
                 return;

@@ -20,7 +20,11 @@
  async function action(i:HealthIssue){const g=generation;try{if(i.action==='rebuildIndex'){await app.rebuildIndex();if(g===generation)app.toast('info','索引重建完成后，请重新检查')}else if(i.action==='repairImages'&&i.code)await repairFlow.start(i.code,'health');else await api.revealLibraryPath(i.dir)}catch(e){if(g===generation)error=String(e)}}
  async function reveal(i:HealthIssue){try{await api.revealLibraryPath(i.dir)}catch(e){error=String(e)}}
 </script>
-<section aria-label="媒体库健康检查"><button class="btn" disabled={busy||repairFlow.running} onclick={scan}>{busy?'正在检查媒体库…':'检查媒体库'}</button>{#if busy}<button class="btn" onclick={()=>task?.cancel()}>停止检查</button>{/if}
+<section aria-label="媒体库健康检查">
+ <div class="scan-actions">
+  <button class="btn" disabled={busy||repairFlow.running} onclick={scan}>{busy?'正在检查媒体库…':'检查媒体库'}</button>
+  {#if busy}<button class="btn" onclick={()=>task?.cancel()}>停止检查</button>{/if}
+ </div>
  {#if repairHere&&repairFlow.running}<p role="status">{repairFlow.code} 正在补图…</p><button class="btn" onclick={()=>repairFlow.cancel()}>停止补图</button>{/if}
  {#if repairHere&&repairFlow.error}<p role="alert">补图失败：{repairFlow.error}</p>{/if}
  {#if repairHere&&repairFlow.result}{@const r=repairFlow.result}<div aria-label="健康检查补图结果"><p role="status">{r.code} {r.cancelled?'补图已停止':r.failed.length?'补图失败':'补图完成'}：写入 {r.written} 张图片。</p>{#each r.failed as failure}<p role="alert">{failure[1]}</p>{/each}{#each r.warnings as warning}<p>{warning}</p>{/each}{#if r.indexError}<p role="alert">索引更新失败：{r.indexError}</p>{/if}</div>{/if}
@@ -31,4 +35,10 @@
  <button class="btn sm" onclick={()=>reveal(i)}>打开目录</button>{#if i.code}<button class="btn sm" onclick={()=>onopen(i.code!)}>查看影片详情</button>{/if}</div>{/each}
  {#if !report.issues.length&&!report.cancelled}<p>本次检查未发现问题。</p>{/if}{/if}
  {#if error}<p role="alert">检查失败：{error}</p>{/if}</section>
-<style>section{margin:12px 0}p{overflow-wrap:anywhere}.issue{padding:12px;border-bottom:1px solid var(--line)}select{margin:8px}button{margin:4px}</style>
+<style>
+ .scan-actions { display:flex; flex-wrap:wrap; gap:var(--s2); }
+ p { overflow-wrap:anywhere; }
+ .issue { padding:12px; border-bottom:1px solid var(--line); }
+ select { margin:var(--s2); }
+ section > button, .issue button { margin:var(--s1); }
+</style>

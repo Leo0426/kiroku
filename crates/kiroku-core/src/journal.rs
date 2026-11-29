@@ -62,7 +62,29 @@ pub struct Journal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Proof { pub stage: PathBuf, pub digest: String, #[serde(default)] pub link: Option<PathBuf>, #[serde(default)] pub source_proof: Option<String>, #[serde(default, skip_serializing_if="Option::is_none")] pub published_identity: Option<String> }
+pub struct Proof {
+    pub stage: PathBuf,
+    pub digest: String,
+    #[serde(default)]
+    pub link: Option<PathBuf>,
+    #[serde(default)]
+    pub source_proof: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_stamp: Option<String>,
+    /// A separately published target can outlive this copy once it is verified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposable_stage_identity: Option<String>,
+}
+
+pub(crate) fn anchor_name(id: &str, index: usize) -> String {
+    format!(".kiroku-{id}-{index}.anchor")
+}
+
+pub(crate) fn matches_anchor_name(name: &std::ffi::OsStr, id: &str, index: usize) -> bool {
+    name == anchor_name(id, index).as_str() || name == format!(".kiroku-{id}-{index}.tmp").as_str()
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pending { pub op: Op, pub proof: Proof }
@@ -180,12 +202,14 @@ impl Journal {
             {
                 if let Some(proof) = self.proofs.get(&i) {
                     // v2 deliberately strips WriteFile content; its proof is the byte authority.
-                    let stage = recorded_path(&self.root, &self.root, &proof.stage)?;
-                    if digest(&bytes) != proof.digest
-                        || !ownership::verified(&stage,proof)?
-                        || !ownership::owned(&side,proof)
-                    {
+                    if digest(&bytes) != proof.digest || !ownership::owned(&side, proof) {
                         return Err(conflict());
+                    }
+                    if proof.disposable_stage_identity.is_none() {
+                        let stage = recorded_path(&self.root, &self.root, &proof.stage)?;
+                        if !ownership::verified(&stage, proof)? {
+                            return Err(conflict());
+                        }
                     }
                 } else if bytes != content.as_bytes() {
                     return Err(conflict());
@@ -376,7 +400,7 @@ mod tests {
         // A later error can leave memory ahead of the last saved checkpoint.
         journal.pending = Some(Pending {
             op: Op::MoveFile { from: root.path().join("a"), to: root.path().join("b") },
-            proof: Proof { stage: root.path().join("stage"), digest: String::new(), link: None, source_proof: None, published_identity: None },
+            proof: Proof { stage: root.path().join("stage"), digest: String::new(), link: None, source_proof: None, published_identity: None, move_stamp: None, disposable_stage_identity: None },
         });
         assert_eq!(journal.recorded_rollback_work().unwrap(), Some(false));
         journal.save().unwrap();
@@ -536,7 +560,7 @@ mod tests {
         let from = d.path().join("source.mp4");
         fs::write(&from, b"complete video").unwrap();
         let mut j = Journal::new(&root);
-        let stage = root.join(format!(".kiroku-{}-0.tmp", j.id));
+        let stage = root.join(anchor_name(&j.id, 0));
         let plan = crate::organize::Plan { ops: vec![Op::MoveFile { from: from.clone(), to: root.join("movie.mp4") }] };
         j.execute_observed(&plan, &mut |_| unreachable!(), &|| false, &mut |point| {
             if point == Checkpoint::Intent { fs::write(&stage, b"partial")?; return Err(io::Error::other("copy interrupted")); }

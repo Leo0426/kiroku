@@ -25,7 +25,10 @@
   import LanguageExport from './LanguageExport.svelte'
   import LoadingStatus from './LoadingStatus.svelte'
 
-  let { code, onclose, navigation, retryEpoch = 0 }: { code: string; retryEpoch?: number; onclose: () => void; navigation?: { position: number; total: number; busy: boolean; stale: boolean; move: (step: number) => void } } = $props()
+  let { code, onclose, onactor, navigation, retryEpoch = 0 }: {
+    code: string; retryEpoch?: number; onclose: () => void; onactor: (name: string) => void
+    navigation?: { position: number; total: number; busy: boolean; stale: boolean; move: (step: number) => void }
+  } = $props()
 
   /** 海报裁剪弹窗;换影片时收起 */
   let cropping = $state(false)
@@ -191,13 +194,14 @@
     finally{unlisten?.();clearCancelNotice();if(current===generation){mediaBusy=false;mediaTask=null;}}
   }
 
-  function closeDetails() {
+  function leaveDetails(finish: () => void) {
     // Destruction (and even outrostart) can lag behind the close action.
     // Record cancellation before a fast backend response can settle the job.
     generation++
     void mediaTask?.cancel()
-    onclose()
+    finish()
   }
+  function closeDetails() { leaveDetails(onclose) }
 
   const browsingBlocked = $derived(!navigation || navigation.stale || navigation.busy || cropping || mediaBusy || toolActive || favoriteBusy)
   function onkey(e: KeyboardEvent) {
@@ -319,7 +323,18 @@
         {#if meta.actors.length}
           <section>
             <h3>演员</h3>
-            <div class="chips">{#each meta.actors as a, i}<span class="chip" style:--n={Math.min(i, 12)} class:male={a.gender === 'male'}>{#if a.thumb || detail.localActorNames?.includes(a.name)}<ActorAvatar {code} url={a.thumb} localName={detail.localActorNames?.includes(a.name) ? a.name : undefined} cachedFile={a.thumb ? meta.hosted_actor_images?.[a.thumb]?.file : undefined} libraryRoot={app.settings?.library_root} />{/if}{a.name}</span>{/each}</div>
+            <div class="chips">
+              {#each meta.actors as actor, index}
+                <button type="button" class="chip actor-chip" class:male={actor.gender === 'male'} aria-label={actor.name}
+                  style:--n={Math.min(index, 12)} title={`按${actor.name}筛选影片`}
+                  onclick={() => leaveDetails(() => onactor(actor.name))}>
+                  <ActorAvatar {code} url={actor.thumb} localName={detail.localActorNames?.includes(actor.name) ? actor.name : undefined}
+                    cachedFile={actor.thumb ? meta.hosted_actor_images?.[actor.thumb]?.file : undefined}
+                    libraryRoot={app.settings?.library_root} size={24} placeholder />
+                  <span>{actor.name}</span>
+                </button>
+              {/each}
+            </div>
           </section>
         {/if}
 
@@ -453,7 +468,9 @@
   .chip { animation: chipIn 360ms var(--ease-back) both; animation-delay: calc(240ms + var(--n, 0) * 28ms); }
   @keyframes chipIn { from { opacity: 0; transform: translateY(6px) scale(0.85); } }
   .chip.male { background: var(--info-soft); color: var(--info); }
-  .chip:has(:global(.avatar)) { display: inline-flex; align-items: center; gap: 6px; padding-left: 4px; }
+  .actor-chip { display: inline-flex; align-items: center; gap: 6px; padding-left: 6px; border: 1px solid transparent; text-align: start; }
+  .actor-chip:hover { border-color: currentColor; }
+  .actor-chip span { min-width: 0; }
   .chip.subtle { background: var(--surface-3); color: var(--text-2); }
   dl { display: grid; grid-template-columns: auto 1fr; gap: var(--s2) var(--s5); margin: 0; font-size: var(--fs-sm); }
   dt { color: var(--text-3); }

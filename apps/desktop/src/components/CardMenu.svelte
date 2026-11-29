@@ -9,10 +9,11 @@
   import Icon from './Icon.svelte'
 
   /** 海报右键菜单。x / y 是视口坐标,菜单会被夹回窗口内。 */
-  let { card, x, y, onopen, oncrop, ontrashed, onclose }: {
+  let { card, x, y, version, onopen, oncrop, ontrashed, onclose }: {
     card: MovieCard
     x: number
     y: number
+    version: number
     onopen: () => void
     oncrop: (code: string) => void
     ontrashed: (code: string) => void
@@ -35,10 +36,11 @@
   })
 
   // 菜单先关掉(组件随之卸载),动作里只用这里取下的快照
-  async function run(action: (c: MovieCard) => Promise<void>) {
+  async function run(action: (c: MovieCard, menuVersion: number) => Promise<void>) {
     const c = { ...card }
+    const menuVersion = version
     onclose()
-    try { await action(c) } catch (e) { app.toast('error', String(e), 5000) }
+    try { await action(c, menuVersion) } catch (e) { app.toast('error', String(e), 5000) }
   }
 
   const play = () => run(async (card) => {
@@ -50,21 +52,29 @@
     await setFavorite(card.code, !card.favorite)
     app.toast('ok', card.favorite ? '已取消收藏，可从历史撤销' : '已收藏，可从历史撤销')
   })
-  const trash = (keepMedia: boolean) => run(async (card) => {
+  const trash = (keepMedia: boolean) => run(async (card, menuVersion) => {
     const name = card.title ? `${card.code} ${card.title}` : card.code
-    const ok = await app.confirm(keepMedia ? {
-      title: '只删除资料？',
-      body: `「${name}」的 NFO、海报、背景图等资料会被移到系统废纸篓，影片从媒体库移除。\n视频和字幕文件留在原文件夹里不动。`,
-      confirmLabel: '删除资料',
-    } : {
-      title: '删除影片和文件？',
-      body: `「${name}」所在的整个影片文件夹（视频、字幕、NFO、图片）会被移到系统废纸篓，并从媒体库移除。\n需要时可以在废纸篓里「放回原处」，再重建索引恢复。`,
-      confirmLabel: '删除影片和文件',
+    const scope = keepMedia
+      ? `将删除「${name}」的 NFO、海报、背景图等资料，视频和字幕文件留在原文件夹。`
+      : `将删除「${name}」所在的整个影片文件夹，包括视频、字幕、NFO 和图片。`
+    const choice = await app.dialogChoice({
+      title: keepMedia ? '只删除资料？' : '删除影片和文件？',
+      body: `${scope}影片也会从媒体库移除。\n\n移到废纸篓后可以放回。永久删除会跳过废纸篓，无法撤销。`,
+      confirmLabel: '移到废纸篓',
+      destructiveLabel: '永久删除',
     })
-    if (!ok) return
-    const r = await api.libraryTrash(card.code, keepMedia)
+    if (choice !== 'confirm' && choice !== 'destructive') return
+    if (menuVersion !== app.libraryVersion) throw new Error('媒体库列表已更新，请重新选择影片')
+    const permanent = choice === 'destructive'
+    const r = await api.libraryTrash(card.code, keepMedia, permanent)
     ontrashed(card.code)
-    app.toast('ok', r.missing ? `${card.code} 的文件夹已不在磁盘上，已从媒体库移除` : keepMedia ? `已将 ${card.code} 的资料移到废纸篓，视频保留` : `已将 ${card.code} 移到废纸篓`)
+    if (r.missing) {
+      app.toast('ok', `${card.code} 的文件夹已不在磁盘上，已从媒体库移除`)
+    } else if (permanent) {
+      app.toast('ok', keepMedia ? `已永久删除 ${card.code} 的资料，视频和字幕已保留` : `已永久删除 ${card.code} 的影片文件夹`)
+    } else {
+      app.toast('ok', keepMedia ? `已将 ${card.code} 的资料移到废纸篓，视频保留` : `已将 ${card.code} 移到废纸篓`)
+    }
   })
 
   function onkey(e: KeyboardEvent) {

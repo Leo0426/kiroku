@@ -148,22 +148,33 @@ pub async fn batch_edit_apply(
     let result=tauri::async_runtime::spawn_blocking(move||->CmdResult<_>{
   let state=app.state::<AppState>();let _writer=state.settings_writer.lock().unwrap_or_else(|e|e.into_inner());
   let pending=take_pending(&state,&token).ok_or("预览已过期，请重新预览")?;
+  apply_pending(&app, &state, pending, root, id, &cancel)
+ }).await.map_err(|e|e.to_string())?;
+    drop(job_guard);
+    result
+}
+
+pub(super) fn apply_pending(
+    app: &AppHandle,
+    state: &AppState,
+    pending: crate::state::PendingLanguageExport,
+    root: String,
+    id: u64,
+    cancel: &CancellationToken,
+) -> CmdResult<BatchEditResult> {
   if pending.settings!=state.settings()||Path::new(&root)!=pending.root||state.library_root()!=Some(pending.root.clone()){return Err("媒体库或设置已变化，请重新预览".into());}
   pending.guard.verify().map_err(|e|e.to_string())?;
   let mut results=vec![];let mut failed=vec![];let mut skipped=vec![];
   for preview in pending.previews {
    if cancel.is_cancelled(){break;}
-   if preview.before==preview.after {skipped.push(preview.code);continue;}
+   if preview.before==preview.after && !preview.has_actor_cache() {skipped.push(preview.code);continue;}
    if let Err(error)=pending.guard.verify(){failed.push(error.to_string());break;}
-   let detail=match with_lib(&state,|lib|lib.get(&preview.code)){Ok(Some(detail))=>detail,_=>{failed.push(format!("{}：影片已不在媒体库中",preview.code));continue;}};
+   let detail=match with_lib(state,|lib|lib.get(&preview.code)){Ok(Some(detail))=>detail,_=>{failed.push(format!("{}：影片已不在媒体库中",preview.code));continue;}};
    if Path::new(&detail.dir).canonicalize().ok().as_ref()!=Some(&preview.dir){failed.push(format!("{}：影片目录已变化，请重新预览",preview.code));continue;}
-   match kiroku_core::revision::apply(&preview){Ok(out)=>{let index_error=reindex(&app,&[preview.dir]).err();results.push(RevisionResult{job_id:id,root:root.clone(),code:preview.code,journal_id:out.journal.id,error:out.error,index_error});},Err(error)=>failed.push(format!("{}：{error}",preview.code))}
-   emit(&app,"batch:edit",id,serde_json::json!({"completed":results.iter().filter(|r|r.error.is_none()).count(),"failed":failed.len()+results.iter().filter(|r|r.error.is_some()).count()}));
+   match kiroku_core::revision::apply(&preview){Ok(out)=>{let index_error=reindex(app,&[preview.dir]).err();results.push(RevisionResult{job_id:id,root:root.clone(),code:preview.code,journal_id:out.journal.id,error:out.error,index_error});},Err(error)=>failed.push(format!("{}：{error}",preview.code))}
+   emit(app,"batch:edit",id,serde_json::json!({"completed":results.iter().filter(|r|r.error.is_none()).count(),"failed":failed.len()+results.iter().filter(|r|r.error.is_some()).count()}));
   }
   Ok(BatchEditResult{skipped,job_id:id,results,failed,cancelled:cancel.is_cancelled()})
- }).await.map_err(|e|e.to_string())?;
-    drop(job_guard);
-    result
 }
 
 #[cfg(test)]
