@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "kiroku-cli"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "kiroku-core",
  "reqwest 0.12.28",
@@ -2348,7 +2348,7 @@ dependencies = [
 
 [[package]]
 name = "kiroku-core"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2378,7 +2378,7 @@ dependencies = [
 
 [[package]]
 name = "kiroku-desktop"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "async-trait",
  "kiroku-core",
