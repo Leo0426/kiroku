@@ -116,8 +116,8 @@ pub fn override_code(item: &mut ScanItem, text: &str) -> Result<(), String> {
     let mut code = Code::from_info(&parsed).ok_or_else(|| format!("无法识别「{text}」这种番号格式,试试 ABC-123 或 FC2-PPV-1234567"))?;
     code.part = item.info.cd;
     code.subtitled = item.info.has_subtitle;
-    // 文件名里的破解/流出跟随文件;无码/有码随新番号的类型
-    if matches!(item.info.mosaic, Some(Mosaic::Cracked | Mosaic::Leaked)) {
+    // 文件名里的破解/LTX/流出跟随文件;无码/有码随新番号的类型
+    if matches!(item.info.mosaic, Some(Mosaic::Cracked | Mosaic::Ltx | Mosaic::Leaked)) {
         code.mosaic = item.info.mosaic;
     }
     item.info.mosaic = code.mosaic;
@@ -261,6 +261,41 @@ pub fn inspect_import(items: &[ScanItem], cancel: &CancellationToken) -> (Vec<Lo
         if reusable { ready.insert(code, meta); }
     }
     (entries, ready)
+}
+
+/// Build an offline draft for a scanned code. Rediscover standalone images when
+/// there is no successful scrape or usable NFO in the session.
+pub fn import_baseline(
+    items: &[ScanItem],
+    code: &str,
+    previous: Option<&Metadata>,
+    cancel: &CancellationToken,
+) -> std::io::Result<Metadata> {
+    if !items.iter().any(|item| item.code.as_ref().is_some_and(|c| c.id == code))
+        || previous.is_some_and(|m| m.code != code)
+    {
+        return Err(std::io::Error::other("扫描结果已变化，请重新选择影片"));
+    }
+    if let Some(meta) = previous { return Ok(meta.clone()); }
+    // Siblings may have been assigned a different code since the disk scan.
+    // Keep them for deciding whether a generic movie.nfo or poster is unambiguous.
+    let local = local_import::discover_selected(items, Some(code), cancel).remove(code);
+    crate::append::check_cancel(cancel)?;
+    let mut meta = local.as_ref().map(|l| l.metadata(code))
+        .unwrap_or_else(|| Metadata { code: code.into(), ..Default::default() });
+    meta.import_local = local;
+    Ok(meta)
+}
+
+pub fn edit_import(before: &Metadata, patch: serde_json::Value) -> std::io::Result<Metadata> {
+    let edited = crate::revision::edit_fields(before, patch, false)?;
+    if edited.fields.title.as_deref().is_none_or(|v| v.trim().is_empty()) {
+        return Err(std::io::Error::other("请填写影片标题"));
+    }
+    if edited.fields.actors.iter().any(|actor| actor.name.trim().is_empty()) {
+        return Err(std::io::Error::other("演员姓名不能为空"));
+    }
+    Ok(edited)
 }
 
 pub struct Scraper {
@@ -732,7 +767,7 @@ async fn finish_item(
     let mut note = None;
     if let (Ok(m), Some(tr)) = (r.as_mut(), sc.translator.as_ref().filter(|_| translate)) {
         let f = &m.fields;
-        let from_web = |field| m.provenance.get(field).is_none_or(|source| source != "local_nfo");
+        let from_web = |field| !m.locked_fields.contains(field) && m.provenance.get(field).is_none_or(|source| source != "local_nfo" && source != "manual");
         let title = f.title.as_deref().filter(|_| from_web("title"));
         let plot = f.plot.as_deref().filter(|_| from_web("plot"));
         if title.is_some_and(crate::translate::has_kana) || plot.is_some_and(crate::translate::has_kana) {
@@ -1006,17 +1041,34 @@ pub fn build_import_plans(items:&[(&ScanItem,&Code)],metas:&HashMap<String,Metad
         } else { &opts };
         let with_meta = first_of.get(code.id.as_str()).is_some_and(|(first, _)| *first == i);
         let companions = item.path.parent().map(|dir| subtitle_dirs.entry(dir.to_path_buf()).or_insert_with(|| crate::subtitle::Directory::read(dir)).siblings(&item.path, code)).unwrap_or_default();
-        let naming=organize::preview_paths_with_subtitles(&item.path,code,meta,tpl,opts,&companions).and_then(|paths| {
+        let mut measurement_warning = None;
+        let measured = if !opts.plex_naming && crate::template::uses_streams(&opts.file_template) {
+            match crate::media_info::probe(&item.path, cancel) {
+                Ok(info) => Some(info),
+                Err(error) if cancel.is_cancelled() => return Err(error),
+                Err(error) => {
+                    measurement_warning = Some(format!("未取得实测参数，相关占位符留空（{error}）"));
+                    None
+                }
+            }
+        } else { None };
+        let naming=organize::preview_paths_with_subtitles(&item.path,code,meta,tpl,opts,&companions,measured.as_ref()).and_then(|paths| {
             if renames.get(&item.id).is_some_and(|suffix| !paths.1.ends_with(&format!(" - {suffix}"))) {
                 return Err("文件名太长，无法保留另存后缀。请缩短文件名模板或后缀".into());
             }
             Ok(paths)
         });
         let mut naming_error=naming.as_ref().err().cloned();
-        let mut notices=naming.map(|(_,_,warnings)|warnings).unwrap_or_else(|message|vec![message]);
+        let (mut ops, mut notices) = match naming {
+            Ok((directory, stem, warnings)) => (
+                organize::plan_at_paths(&item.path, meta, root, with_meta, opts, &phases[code.id.as_str()], &companions, (directory, stem)).ops,
+                warnings
+            ),
+            Err(message) => (vec![], vec![message]),
+        };
+        notices.extend(measurement_warning);
         notices.extend(crate::localization::project(meta,&opts.nfo_language).warnings);
         notices.extend(crate::names::warnings(meta));
-        let mut ops = if naming_error.is_some(){vec![]}else{organize::plan_with_subtitles(&item.path, code, meta, root, tpl, with_meta, opts, &phases[code.id.as_str()], &companions).ops};
         if ops.is_empty() && naming_error.is_none(){let message="无法在 240 UTF-8 字节内保留番号、分片及字幕扩展名".to_string();notices.push(message.clone());naming_error=Some(message);}
         ops.retain(|op| match op {
             op if op.source().is_some_and(|from|from != item.path) => subs_claimed.insert(op.source().unwrap().to_path_buf()),
@@ -1817,7 +1869,7 @@ mod tests {
     #[test]
     fn override_code_rescues_unrecognized_files_and_keeps_part() {
         let d = tempfile::tempdir().unwrap();
-        touch(&d.path().join("random movie-CD2.mp4"));
+        touch(&d.path().join("random movie-CD2-LTX.mp4"));
         let mut r = scanned(&[d.path().to_path_buf()], None);
         let item = &mut r.items[0];
         assert!(item.code.is_none());
@@ -1825,6 +1877,7 @@ mod tests {
         let c = item.code.as_ref().unwrap();
         assert_eq!((c.id.as_str(), c.part), ("SMPL-001", Some(2)), "分集来自文件名,番号来自手动输入");
         assert!(item.info.matched);
+        assert_eq!(c.mosaic, Some(Mosaic::Ltx));
         // 能改错:换成 FC2
         override_code(item, "FC2-PPV-1234567").unwrap();
         assert_eq!(item.code.as_ref().unwrap().id, "FC2-1234567");
@@ -1943,7 +1996,7 @@ mod tests {
                     if let Ok((mut stream, _)) = listener.accept() {
                         stream.set_nonblocking(false).unwrap();
                         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                        let mut req = [0; 2048]; stream.read(&mut req).unwrap();
+                        let mut req = [0; 2048]; assert!(stream.read(&mut req).unwrap() > 0, "expected an HTTP request");
                         requests_bg.fetch_add(1, Ordering::Relaxed);
                         write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                         stream.write_all(&body).unwrap();
@@ -2012,7 +2065,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
-            let mut request = [0; 4096]; stream.read(&mut request).unwrap();
+            let mut request = [0; 4096]; assert!(stream.read(&mut request).unwrap() > 0, "expected an HTTP request");
             stream.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\r\nx\r\n").unwrap();
             let _ = started.send(());
             let _ = released.recv_timeout(std::time::Duration::from_secs(3));
@@ -2095,7 +2148,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut req = [0; 2048];
-            stream.read(&mut req).unwrap();
+            assert!(stream.read(&mut req).unwrap() > 0, "expected an HTTP request");
             stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n<html").unwrap();
         });
         let d = tempfile::tempdir().unwrap();
@@ -2493,7 +2546,7 @@ mod tests {
         let bytes = png_bytes();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut req = [0; 2048]; stream.read(&mut req).unwrap();
+            let mut req = [0; 2048]; assert!(stream.read(&mut req).unwrap() > 0, "expected an HTTP request");
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap();
             stream.write_all(&bytes).unwrap();
         });
@@ -2576,7 +2629,7 @@ mod tests {
                 let alternative = dir.join(format!("{stem}.{ext}")); let created = alternative.clone();
                 let bytes = png_bytes(); let original = bytes.clone();
                 let server = std::thread::spawn(move || {
-                    let (mut stream, _) = listener.accept().unwrap(); let mut req = [0;2048]; stream.read(&mut req).unwrap();
+                    let (mut stream, _) = listener.accept().unwrap(); let mut req = [0;2048]; assert!(stream.read(&mut req).unwrap() > 0, "expected an HTTP request");
                     fs::write(created, &bytes).unwrap();
                     write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).unwrap(); stream.write_all(&bytes).unwrap();
                 });

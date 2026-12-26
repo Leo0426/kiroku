@@ -1,6 +1,7 @@
 //! In-place metadata revisions; previews bind disk bytes, library and code. Never touches video.
 mod plex_poster;
 use crate::{
+    directory_identity::DirectoryIdentity,
     journal::{
         replacement::{current, digest, read, within},
         Journal, JournalItem, ReplacementInput,
@@ -13,6 +14,7 @@ use serde_json::Value;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 pub const EDITABLE_FIELDS: &[&str] = &[
     "title",
@@ -32,6 +34,14 @@ pub struct Change {
     pub before: Value,
     pub after: Value,
 }
+/// Both files guard the preview, even when the operation should write only one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MetadataWrites {
+    Both,
+    Sidecar,
+    Nfo,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Preview {
     #[serde(skip)]
@@ -48,11 +58,13 @@ pub struct Preview {
     #[serde(skip)]
     inputs: Vec<ReplacementInput>,
     #[serde(skip)]
+    writes: MetadataWrites,
+    #[serde(skip)]
     media_guards: Vec<(PathBuf,String)>,
     #[serde(skip)]
-    root_guard: crate::pipeline::RootGuard,
+    root_guard: Arc<DirectoryIdentity>,
     #[serde(skip)]
-    dir_guard: crate::pipeline::RootGuard,
+    dir_guard: Arc<DirectoryIdentity>,
 }
 pub struct Outcome {
     pub journal: Journal,
@@ -115,21 +127,24 @@ pub fn capture(root: &Path, dir: &Path, code: &str) -> io::Result<Preview> {
     }
     Ok(preview)
 }
-pub fn preview(root: &Path, dir: &Path, code: &str, patch: Value) -> io::Result<Preview> {
-    let root = root.canonicalize()?;
-    let dir = dir.canonicalize()?;
-    let (before, _, _, _, _) = load(&root, &dir, code)?;
+/// Validate a manual field patch and lock just the changed values, without disk I/O.
+pub(crate) fn edit_fields(before: &Metadata, patch: Value, library_edit: bool) -> io::Result<Metadata> {
     let patch = patch
         .as_object()
         .ok_or_else(|| io::Error::other("编辑内容必须是字段对象"))?;
-    let mut value = serde_json::to_value(&before)?;
+    let mut value = serde_json::to_value(before)?;
     for (field, v) in patch {
-        if field != "artwork_phase" && !EDITABLE_FIELDS.contains(&field.as_str()) {
+        let allowed = EDITABLE_FIELDS.contains(&field.as_str())
+            || (library_edit && matches!(field.as_str(), "artwork_phase" | "personal"));
+        if !allowed {
             return Err(io::Error::other(format!("不可人工编辑字段: {field}")));
         }
         value[field] = v.clone();
     }
     let mut after: Metadata = serde_json::from_value(value)?;
+    // Session-only companions and warnings have no JSON representation.
+    after.import_local = before.import_local.clone();
+    after.scrape_notes = before.scrape_notes.clone();
     if patch.contains_key("actors") {
         let existing: std::collections::HashSet<_> = before.fields.actors.iter()
             .filter_map(|actor| actor.thumb.as_deref())
@@ -150,7 +165,7 @@ pub fn preview(root: &Path, dir: &Path, code: &str, patch: Value) -> io::Result<
             after.provenance.insert("artwork_phase".into(), "manual".into());
         }
     }
-    let old = serde_json::to_value(&before)?;
+    let old = serde_json::to_value(before)?;
     let new = serde_json::to_value(&after)?;
     for field in EDITABLE_FIELDS {
         if old[field] != new[field] {
@@ -159,6 +174,14 @@ pub fn preview(root: &Path, dir: &Path, code: &str, patch: Value) -> io::Result<
             after.provenance.insert((*field).into(), "manual".into());
         }
     }
+    Ok(after)
+}
+
+pub fn preview(root: &Path, dir: &Path, code: &str, patch: Value) -> io::Result<Preview> {
+    let root = root.canonicalize()?;
+    let dir = dir.canonicalize()?;
+    let (before, _, _, _, _) = load(&root, &dir, code)?;
+    let after = edit_fields(&before, patch, true)?;
     let prepared = prepare(&root, &dir, code, after)?;
     if prepared.before != before {
         return Err(io::Error::other("预览期间磁盘内容变化，请重试"));
@@ -170,8 +193,8 @@ pub fn preview(root: &Path, dir: &Path, code: &str, patch: Value) -> io::Result<
 pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Result<Preview> {
     let root = root.canonicalize()?;
     let dir = dir.canonicalize()?;
-    let root_guard=crate::pipeline::RootGuard::capture(&root,false)?;
-    let dir_guard=crate::pipeline::RootGuard::capture(&dir,false)?;
+    let root_guard = Arc::new(DirectoryIdentity::capture(&root)?);
+    let dir_guard = Arc::new(DirectoryIdentity::capture(&dir)?);
     let (before, mut raw, nfo, side, nfo_bytes) = load(&root, &dir, code)?;
     if after.code != code
         || after
@@ -199,6 +222,32 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
     if before.hosted_actor_images != after.hosted_actor_images {
         changes.push(Change { field: "hosted_actor_images".into(), before: serde_json::to_value(&before.hosted_actor_images)?, after: serde_json::to_value(&after.hosted_actor_images)? });
     }
+    let media_changed = before.media_info != after.media_info;
+    if media_changed {
+        changes.push(Change {
+            field: "media_info".into(),
+            before: before.media_info.len().into(),
+            after: after.media_info.len().into(),
+        });
+    }
+    let personal_changed = before.personal != after.personal;
+    if personal_changed {
+        after.personal.validate()?;
+        changes.push(Change {
+            field: "personal".into(),
+            before: serde_json::to_value(&before.personal)?,
+            after: serde_json::to_value(&after.personal)?,
+        });
+    }
+    let mut writes = MetadataWrites::Both;
+    if media_changed || personal_changed {
+        let mut expected = before.clone();
+        expected.media_info.clone_from(&after.media_info);
+        expected.personal.clone_from(&after.personal);
+        if expected == after {
+            writes = MetadataWrites::Sidecar;
+        }
+    }
     if before.favorite != after.favorite {
         changes.push(Change { field: "favorite".into(), before: before.favorite.into(), after: after.favorite.into() });
     }
@@ -217,7 +266,9 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
         ReplacementInput {
             path: nfo.clone(),
             expected: nfo_bytes.as_ref().map(|b| digest(b)),
+            // Keep the NFO digest as a stale-preview guard even for a sidecar-only edit.
             bytes: match &nfo_bytes {
+                _ if writes == MetadataWrites::Sidecar => nfo_bytes.clone().unwrap_or_default(),
                 Some(bytes) => crate::nfo::merge_revision(
                     std::str::from_utf8(bytes).map_err(io::Error::other)?,
                     &before,
@@ -233,7 +284,8 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
             bytes: serde_json::to_vec_pretty(&raw)?,
         },
     ];
-    root_guard.verify()?;dir_guard.verify()?;
+    root_guard.verify(&root)?;
+    dir_guard.verify(&dir)?;
     Ok(Preview {
         actor_cache: None,
         root_guard,dir_guard,
@@ -246,10 +298,35 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
         after,
         changes,
         inputs,
+        writes,
         media_guards,
     })
 }
 impl Preview {
+    /// Only fill a missing streamdetails node. A user or another application
+    /// may have already provided richer track data in this NFO.
+    pub(crate) fn fill_stream_details(&mut self, name: &str) -> io::Result<()> {
+        let info = self.after.media_info.get(name).ok_or_else(|| io::Error::other("主文件缺少轨道信息"))?;
+        let input = self.inputs.first_mut().ok_or_else(|| io::Error::other("缺少 NFO 输入"))?;
+        let xml = if input.expected.is_some() {
+            std::str::from_utf8(&input.bytes).map_err(io::Error::other)?.to_owned()
+        } else {
+            crate::nfo::to_nfo(&self.after)
+        };
+        if let Some(merged) = crate::nfo::fill_stream_details(&xml, info)? {
+            input.bytes = merged.into_bytes();
+            self.writes = if self.before == self.after {
+                MetadataWrites::Nfo
+            } else {
+                MetadataWrites::Both
+            };
+            self.changes.push(Change { field: "streamdetails".into(), before: Value::Null, after: name.into() });
+        } else {
+            self.warnings.push("NFO 已有轨道信息，保留原内容".into());
+        }
+        Ok(())
+    }
+
     pub fn has_actor_cache(&self) -> bool { self.actor_cache.is_some() }
 
     /// Bytes prepared for the current, authorized avatar publication preview.
@@ -313,13 +390,14 @@ impl Preview {
 
     /// Bind a long-running candidate to the disk snapshot captured before network work.
     pub fn prepare_after(&self, after: Metadata) -> io::Result<Preview> {
-        self.root_guard.verify()?;self.dir_guard.verify()?;
+        self.verify_location()?;
         for input in &self.inputs {
             if current(&input.path)? != input.expected {
                 return Err(io::Error::other("更新期间磁盘内容已变化，请重新预览"));
             }
         }
         let preview = prepare(&self.root, &self.dir, &self.code, after)?;
+        self.verify_location()?;
         if self.inputs.len() != preview.inputs.len()
             || self
                 .inputs
@@ -355,13 +433,16 @@ impl Preview {
 }
 impl Preview {
     pub fn verify_location(&self) -> io::Result<()> {
-        self.root_guard.verify()?;
-        self.dir_guard.verify()
+        self.root_guard.verify(&self.root)?;
+        self.dir_guard.verify(&self.dir)
     }
 }
 
 pub fn apply(preview: &Preview) -> io::Result<Outcome> {
     preview.verify_location()?;
+    if preview.changes.iter().any(|c| matches!(c.field.as_str(), "media_info" | "streamdetails")) {
+        crate::media_info::verify_files(preview)?;
+    }
     for (source,proof) in &preview.media_guards {if crate::placement::source_proof(source)?!=*proof{return Err(io::Error::other("预览后链接来源已变化，请重新验证"))}}
     preview.verify_location()?;
     // Reject stale previews before creating a journal. All targets are checked again by transaction.
@@ -386,10 +467,7 @@ pub fn apply(preview: &Preview) -> io::Result<Outcome> {
         code: preview.code.clone(),
         dir: preview.dir.clone(),
     });
-    let changed = preview
-        .inputs
-        .iter()
-        .filter(|input| input.expected.as_deref() != Some(digest(&input.bytes).as_str()))
+    let changed = preview.changed_inputs()
         .cloned()
         .collect::<Vec<_>>();
     if changed.is_empty() && preview.actor_cache.is_none() {
@@ -409,8 +487,18 @@ pub fn snapshot_file(root: &Path, path: &Path) -> io::Result<(Option<String>, Op
 }
 
 impl Preview {
+    fn changed_inputs(&self) -> impl Iterator<Item = &ReplacementInput> {
+        self.inputs.iter()
+            .filter(|i| match self.writes {
+                MetadataWrites::Both => true,
+                MetadataWrites::Sidecar => i.path != self.nfo_path,
+                MetadataWrites::Nfo => i.path != self.dir.join(SIDECAR),
+            })
+            .filter(|i| i.expected.as_deref() != Some(digest(&i.bytes).as_str()))
+    }
+
     pub(crate) fn package_paths(&self) -> Vec<String> {
-        self.inputs.iter().filter(|i| i.expected.as_deref()!=Some(digest(&i.bytes).as_str()))
+        self.changed_inputs()
             .map(|i|i.path.display().to_string()).collect()
     }
     pub(crate) fn with_package_art(mut self, path: PathBuf, expected: Option<String>, bytes: Vec<u8>) -> io::Result<Self> {

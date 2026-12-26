@@ -56,3 +56,67 @@ fn invalid_sidecar_and_escaping_original_are_reported() {
     let r = health::scan(t.path(), &CancellationToken::new(), &|_| {}).unwrap();
     assert!(r.issues.iter().any(|i| i.kind == "invalidOriginal"));
 }
+
+#[test]
+fn optional_duplicates_separates_identifiers_identical_bytes_hardlinks_and_parts() {
+    use kiroku_core::library::{FacetFilter, FacetKind, Query};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let library = Library::open(root).unwrap();
+    let create = |dir: &str, code: &str| {
+        let dir = root.join(dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("kiroku.json"),
+            serde_json::to_vec(&Metadata {
+                code: code.into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        dir
+    };
+    let a = create("a", "SMPL-701");
+    let b = create("b", "SMPL-702");
+    let c = create("c", "SMPL-701");
+    fs::write(a.join("SMPL-701-CD1.mp4"), b"same!").unwrap();
+    fs::write(a.join("SMPL-701-CD2.mp4"), b"other").unwrap();
+    fs::write(b.join("SMPL-702.mp4"), b"same!").unwrap();
+    fs::write(b.join("SMPL-702-LTX.mkv"), b"other version").unwrap();
+    fs::hard_link(a.join("SMPL-701-CD2.mp4"), c.join("link.mp4")).unwrap();
+    fs::write(root.join(".kiroku/ignore.mp4"), b"same!").unwrap();
+    library.reindex_dir(&a).unwrap();
+    library.reindex_dir(&b).unwrap();
+    let versions = Query {
+        filters: vec![FacetFilter {
+            kind: FacetKind::MultiVersion,
+            value: "yes".into(),
+        }],
+        ..Default::default()
+    };
+    let list = library.list(&versions).unwrap();
+    assert_eq!(list.total, 1);
+    assert_eq!(list.items[0].code, "SMPL-702");
+    let cancel = CancellationToken::new();
+    let normal = health::scan(root, &cancel, &|_| {}).unwrap();
+    assert!(normal.issues.iter().any(|v| v.kind == "duplicateCode"));
+    assert!(normal.issues.iter().all(|v| v.kind != "duplicateVideo"));
+    let deep = health::scan_with_duplicates(root, &cancel, &|_| {}, &|_, _| {}).unwrap();
+    let matches = deep
+        .issues
+        .iter()
+        .filter(|v| v.kind == "duplicateVideo")
+        .collect::<Vec<_>>();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].path, b.join("SMPL-702.mp4").canonicalize().unwrap());
+    assert_eq!(
+        matches[0].related.as_ref().unwrap(),
+        &a.join("SMPL-701-CD1.mp4").canonicalize().unwrap()
+    );
+    let partial =
+        health::scan_with_duplicates(root, &cancel, &|_| {}, &|_, _| cancel.cancel()).unwrap();
+    assert!(partial.cancelled);
+    assert_eq!(fs::read(b.join("SMPL-702.mp4")).unwrap(), b"same!");
+    assert!(c.join("link.mp4").exists());
+}

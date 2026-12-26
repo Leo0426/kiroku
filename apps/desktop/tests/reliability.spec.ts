@@ -39,3 +39,64 @@ test('health repair owns early completion, cancellation, and direct detail navig
  await overrideApi(page,`window.testApi=api;window.cancelledRepair=false;api.libraryHealth=async()=>({root:'/mock/library',scannedAt:1780000000,scanned:1,cancelled:false,issues:[{kind:'missingArtwork',severity:'warning',dir:'/mock/library/ABQ-100',code:'ABQ-100',path:'/mock/library/ABQ-100/poster.jpg',message:'缺少 poster 图片',action:'repairImages'}]});api.repairImagesStart=async()=>88;api.jobCancel=async(id)=>{window.cancelledRepair=id===88;return true};window.finishRepair=async()=>{const {emitMock}=await import('/src/lib/events.ts');emitMock('repair:done',{jobId:88,root:'/mock/library',code:'ABQ-100',written:0,failed:[['poster','下载失败']],warnings:[],cancelled:true,journalId:null,indexError:null});};`)
  await page.goto('/');await page.getByRole('button',{name:'媒体库工具',exact:true}).click();await page.getByRole('button',{name:'检查媒体库',exact:true}).click();const health=page.getByLabel('媒体库健康检查',{exact:true});await health.getByRole('button',{name:'补缺图',exact:true}).click();await health.getByRole('button',{name:'停止补图',exact:true}).click();expect(await page.evaluate(()=>(window as any).cancelledRepair)).toBe(true);await page.evaluate(()=>(window as any).finishRepair());await expect(health.getByText('下载失败')).toBeVisible();await health.getByRole('button',{name:'查看影片详情',exact:true}).click();await expect(page.getByLabel('影片详情',{exact:true}).getByText('ABQ-100',{exact:true})).toBeVisible();
 })
+
+test('duplicate verification is opt in and either file can be located from the read-only report', async ({page}) => {
+  await overrideApi(page, `window.reveals = []; api.revealLibraryPath = async path => { window.reveals.push(path) }`)
+  await page.goto('/')
+  await page.getByRole('button',{name:'媒体库工具',exact:true}).click()
+  const health = page.getByRole('region',{name:'媒体库健康检查'})
+  const check = health.getByRole('checkbox',{name:'按内容检查重复视频'})
+  await expect(check).not.toBeChecked()
+  await health.getByRole('button',{name:'检查媒体库',exact:true}).click()
+  await expect(health.getByText(/个影片目录 · /)).toBeVisible()
+  await expect(health.locator('.issue').getByText(/视频内容相同/)).toHaveCount(0)
+  await check.check()
+  await health.getByRole('button',{name:'检查媒体库',exact:true}).click()
+  await expect(health.locator('.issue').getByText(/视频内容相同/)).toBeVisible()
+  await health.getByLabel('问题类型').selectOption({label:'视频内容相同'})
+  await health.getByRole('button',{name:'定位视频',exact:true}).click()
+  await health.getByRole('button',{name:'定位另一项',exact:true}).click()
+  const paths = await page.evaluate(() => (window as any).reveals as string[])
+  expect(new Set(paths).size).toBe(2)
+  expect(paths.every(path=>path.endsWith('.mp4'))).toBe(true)
+  await expect(health.getByRole('button',{name:/删除/})).toHaveCount(0)
+})
+
+test('multiple versions of a single part can be filtered separately from multipart movies', async ({page}) => {
+  await page.goto('/')
+  await page.getByRole('button',{name:'筛选',exact:true}).click()
+  await page.getByRole('checkbox',{name:'仅看多版本'}).check()
+  await expect(page.getByText('同号多版本：是',{exact:true})).toBeVisible()
+  await expect(page.locator('button.pcard').first()).toBeVisible()
+  await page.locator('button.pcard').first().click()
+  const panel=page.getByLabel('影片详情',{exact:true})
+  await expect(panel.getByText(/-LTX\.mp4/).first()).toBeVisible()
+  await expect(panel.getByText(/-CD[12]\.mp4/)).toHaveCount(0)
+})
+
+test('an appended LTX version keeps its real file name, badges and part until rollback', async ({page}) => {
+  await page.goto('/')
+  const result = await page.evaluate(async () => {
+    const {api} = await import('/src/lib/api.ts')
+    const code = (await api.libraryList({limit:10})).items.find(m=>m.parts===1)!.code
+    const selected = () => api.libraryList({text:code,filters:[
+      {kind:'multiVersion',value:'yes'}, {kind:'badge',value:'ltx'}, {kind:'badge',value:'subtitle'},
+    ]})
+    const original = await api.libraryGet(code)
+    const draft = await api.appendPreview(code,[`/mock/in/${code}-LTX-C.mkv`])
+    const log = await api.appendApply(draft.token)
+    const after = await api.libraryGet(code)
+    const visible = await selected()
+    const undo = await api.rollback(log.journalId)
+    const restored = await api.libraryGet(code)
+    return {code, original:original?.files, target:draft.newVersions?.[0], after:after?.files,
+      visible:visible.items.map(i=>i.code), failures:undo.failures,restored:restored?.files,remaining:(await selected()).total}
+  })
+  expect(result.target).toMatch(/ - 中字 LTX\.mkv$/)
+  expect(result.after?.[0]).toEqual(result.original?.[0])
+  expect(result.after?.[1]).toMatchObject({path:result.target,part:null})
+  expect(result.visible).toEqual([result.code])
+  expect(result.failures).toEqual([])
+  expect(result.restored).toEqual(result.original)
+  expect(result.remaining).toBe(0)
+})

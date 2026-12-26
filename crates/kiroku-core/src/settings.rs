@@ -111,7 +111,7 @@ pub struct Settings {
     pub min_interval_secs: u64,
     pub proxy: Option<String>,
     pub dir_template: String,
-    /// 视频文件名模板(不含扩展名),默认保留分集与中字/破解/流出标记;「Plex 友好命名」开启时不生效
+    /// 视频文件名模板(不含扩展名),默认保留分集与中字/破解/LTX/流出标记;「Plex 友好命名」开启时不生效
     #[serde(default = "default_file_template")]
     pub file_template: String,
     /// 整理时同时下载剧照(最多 12 张);每张图都受同站点限速,会明显变慢
@@ -135,7 +135,7 @@ pub struct Settings {
     /// 扫描时哪些视频不算正片(样片/预告、广告黑名单、过小)
     #[serde(default)]
     pub scan: crate::video_filter::ScanCfg,
-    /// 封面角标:按文件名后缀在海报四角标「中字」「破解」「流出」「无码」
+    /// 封面角标:按文件名后缀在海报四角标「中字」「破解」「LTX」「流出」「无码」
     #[serde(default)]
     pub badges: crate::badge::BadgeCfg,
     /// AI 汉化(日文标题/简介 → 简体中文)
@@ -244,14 +244,18 @@ impl Settings {
     /// 文件不存在 → 默认值;存在但损坏 → 报错(不静默覆盖用户配置)。
     pub fn load(path: &Path) -> io::Result<Self> {
         match std::fs::read(path) {
-            Ok(b) => serde_json::from_slice::<Self>(&b).map(Self::with_new_builtin_sources).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Ok(b) => serde_json::from_slice::<Self>(&b).map(Self::upgrade_defaults).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
     }
 
-    /// 旧设置文件里没有后来新增的内置数据源:补上(可选新源默认禁用,路由保持用户原值)。
-    fn with_new_builtin_sources(mut self) -> Self {
+    /// 升级旧版默认模板并补充新增的内置数据源，保留自定义配置和路由。
+    fn upgrade_defaults(mut self) -> Self {
+        // 仅迁移完整旧默认值，避免改变用户自定义映射。
+        if self.file_template == "{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]" {
+            self.file_template = default_file_template();
+        }
         for d in Self::default().sources {
             if !self.sources.iter().any(|s| s.id == d.id) {
                 self.sources.push(d);
@@ -408,6 +412,19 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_only_the_previous_default_file_template() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.file_template = "{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]".into();
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().file_template, crate::template::DEFAULT_FILE_TEMPLATE);
+        settings.file_template.push_str("[ {title}]");
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap().file_template, settings.file_template);
+    }
 
     #[test]
     fn roundtrip_and_missing_file() {

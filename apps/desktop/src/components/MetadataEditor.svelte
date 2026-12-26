@@ -30,8 +30,8 @@
   const savedThumbs = $derived(new Set(meta.actors.map(actor => actor.thumb)))
   let preview = $state<RevisionPreview | null>(null)
   let result = $state<RevisionResult | null>(null)
-  const phaseOptions = [{key:'subtitle',label:'中文字幕'}, {key:'uncensored',label:'无码'}, {key:'cracked',label:'破解（含 LTX / U / UMR）'}, {key:'leaked',label:'流出'}] as const
-  const emptyPhase = (): VersionPhase => ({subtitle:false,uncensored:false,cracked:false,leaked:false,definition:null})
+  const phaseOptions = [{key:'subtitle',label:'中文字幕'}, {key:'uncensored',label:'无码'}, {key:'cracked',label:'破解（U / UMR）'}, {key:'ltx',label:'LTX'}, {key:'leaked',label:'流出'}] as const
+  const emptyPhase = (): VersionPhase => ({subtitle:false,uncensored:false,cracked:false,ltx:false,leaked:false,definition:null})
   const savedPhase = () => meta.artwork_phase ?? meta.artwork?.phase ?? emptyPhase()
   let phase = $state<VersionPhase>(emptyPhase())
   let syncVersion = $state(false)

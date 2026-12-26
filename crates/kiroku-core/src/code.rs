@@ -26,6 +26,7 @@ pub enum Mosaic {
     Censored,
     Uncensored,
     Cracked,
+    Ltx,
     Leaked,
 }
 
@@ -321,7 +322,8 @@ fn match_number(basename: &str, escape: &[String], generic: bool) -> Option<(Str
     if generic {
         let wide = find(rx!(r"[A-Z]+-[A-Z]\d+"), c)
             .or_else(|| find(rx!(r"\d{2,}[-_]\d{2,}"), c))
-            .or_else(|| find(rx!(r"\d{3,}-[A-Z]{3,}"), c));
+            // 紧凑编号 SMPL001-LTX 应继续走下方字母 + 数字规则，不能截成 001-LTX。
+            .or_else(|| find(rx!(r"\d{3,}-(?!LTX(?![A-Z0-9]))[A-Z]{3,}"), c));
         if let Some(m) = wide {
             let ty = type_of_catalog_id(&m);
             return Some((m, ty));
@@ -433,11 +435,13 @@ fn detect_cd(b: &str) -> Option<u8> {
             return m[1].parse().ok();
         }
     }
-    if let Some(m) = caps(rx!(r"-([AB])(?:-(?:UC|C|U|LTX))*(?:\.|$)"), b) {
+    // 短分片号后允许叠加版本、字幕及分辨率标记，例如 -2-LTX-CH-4K。
+    let stem = rx!(r"(?:-(?:UC|CH|C|U|LTX|[48]K|2160P|1440P|1080P|720P|480P))+(?=\.|$)").replace_all(b, "");
+    if let Some(m) = caps(rx!(r"-([AB])(?:\.|$)"), &stem) {
         return Some(m[1].as_bytes()[0] - b'A' + 1);
     }
     // amane 只认结尾 `-N`;kiroku 补 `_N` 和分段号后跟字幕/破解尾符(`-1-C`、`_2-UC`)。
-    caps(rx!(r"[-_]([1-9])(?:-(?:UC|C|U|LTX))*$"), b).and_then(|m| m[1].parse().ok())
+    caps(rx!(r"[-_]([1-9])$"), &stem).and_then(|m| m[1].parse().ok())
 }
 
 fn detect_cd_from_parent(parent: &str) -> Option<u8> {
@@ -458,9 +462,23 @@ fn fill_mosaic(m: Option<Mosaic>, ty: ContentType) -> Option<Mosaic> {
     })
 }
 
-/// 破解优先于流出,流出优先于无码。`-UMR`、`-LTX`、`-LEAK` 是 kiroku 在 amane 之外补充的常见后缀。
+/// LTX 优先于破解，破解优先于流出,流出优先于无码。`-UMR`、`-LTX`、`-LEAK` 是 kiroku 在 amane 之外补充的常见后缀。
 fn detect_mosaic(b: &str) -> Option<Mosaic> {
-    if is_match(rx!(r"破解|克破|CRACKED"), b) || is_match(rx!(r"-(?:U(C|MR)?|LTX)(?![A-Z0-9])"), b) {
+    // 追加版本沿用旧视频主体名，末尾的独立版本标签才属于当前视频。
+    if let Some((_, label)) = b.rsplit_once(" - ") {
+        // 仅接受 append::version_label 生成的格式，标题末尾的普通单词不作为版本。
+        let version = caps(rx!(r"^(?:(?:[48]K|2160P|1440P|1080P|720P|480P|HD|SD) )?(?:中字 )?(LTX|破解|流出)$"), label);
+        match version.as_ref().map(|m| &m[1]) {
+            Some("LTX") => return Some(Mosaic::Ltx),
+            Some("破解") => return Some(Mosaic::Cracked),
+            Some("流出") => return Some(Mosaic::Leaked),
+            _ => {}
+        }
+    }
+    if is_match(rx!(r"-LTX(?![A-Z0-9])"), b) {
+        return Some(Mosaic::Ltx);
+    }
+    if is_match(rx!(r"破解|克破|CRACKED"), b) || is_match(rx!(r"-U(C|MR)?(?![A-Z0-9])"), b) {
         return Some(Mosaic::Cracked);
     }
     if is_match(rx!(r"流出|LEAKED"), b) || is_match(rx!(r"[-_ .]LEAKC?(?![A-Z0-9])"), b) {
@@ -477,6 +495,7 @@ fn detect_mosaic_from_dirs(dirs: &[&str]) -> Option<Mosaic> {
         let token = trim_set(name.trim(), &['[', ']', '【', '】', '(', ')', '（', '）']).to_lowercase();
         match token.as_str() {
             "uncensored" | "無碼" | "无码" => return Some(Mosaic::Uncensored),
+            "ltx" => return Some(Mosaic::Ltx),
             "cracked" | "破解" => return Some(Mosaic::Cracked),
             "leaked" | "流出" => return Some(Mosaic::Leaked),
             _ => {}
@@ -692,18 +711,30 @@ mod tests {
     }
 
     #[test]
+    fn ltx_is_not_part_of_a_compact_code() {
+        for name in ["smpl001-ltx.mp4", "SMPL001-LTX-C.mkv", "SMPL_001-LTX-CD2.mp4"] {
+            let c = parse_code(name).unwrap();
+            assert_eq!((c.id.as_str(), c.content_type, c.mosaic), ("SMPL-001", ContentType::Censored, Some(Mosaic::Ltx)), "{name}");
+        }
+    }
+
+    #[test]
     fn ltx_parts_and_token_boundaries() {
         for (name, part) in [
             ("SMPL-001-1-LTX.mp4", 1),
             ("SMPL-001-B-LTX.mp4", 2),
             ("SMPL-001_2-LTX-C.mp4", 2),
+            ("SMPL-001-2-LTX-CH.mp4", 2),
+            ("SMPL-001-2-LTX-4K.mp4", 2),
+            ("SMPL-001-2-LTX-CH-4K.mp4", 2),
+            ("SMPL-001-B-LTX-1080p.mkv", 2),
             ("SMPL-001-CD2-LTX.mp4", 2),
             ("SMPL-001-LTX-CD2.mp4", 2),
         ] {
             let c = parse_code(name).unwrap();
-            assert_eq!((c.id.as_str(), c.part, c.mosaic), ("SMPL-001", Some(part), Some(Mosaic::Cracked)), "{name}");
+            assert_eq!((c.id.as_str(), c.part, c.mosaic), ("SMPL-001", Some(part), Some(Mosaic::Ltx)), "{name}");
         }
-        for name in ["LTX-123.mp4", "SMPL-001-LTXA.mp4", "SMPL-001-LTX2.mp4"] {
+        for name in ["LTX-123.mp4", "SMPL-001-LTXA.mp4", "SMPL-001-LTX2.mp4", "SMPL-001 - Title LTX.mp4"] {
             assert_eq!(parse_code(name).unwrap().mosaic, Some(Mosaic::Censored), "{name}");
         }
     }
@@ -744,11 +775,13 @@ mod tests {
             ("SMPL-001-U.mp4", false, Cracked),
             ("SMPL-001-UC.mp4", true, Cracked),
             ("SMPL-001-UMR.mp4", false, Cracked),
-            ("SMPL-001-LTX.mp4", false, Cracked),
-            ("smpl-001-ltx.mp4", false, Cracked),
-            ("SMPL-001-LTX-C.mp4", true, Cracked),
-            ("SMPL-001-C-LTX.mp4", true, Cracked),
-            ("SMPL-001-LTX-LEAK.mp4", false, Cracked),
+            ("SMPL-001-LTX.mp4", false, Ltx),
+            ("smpl-001-ltx.mp4", false, Ltx),
+            ("SMPL-001-LTX-C.mp4", true, Ltx),
+            ("SMPL-001-C-LTX.mp4", true, Ltx),
+            ("SMPL-001-LTX-LEAK.mp4", false, Ltx),
+            ("SMPL-001-UC-LTX.mp4", true, Ltx),
+            ("/dl/LTX/SMPL-001.mp4", false, Ltx),
             ("SMPL-001-UC-CD1.mp4", true, Cracked),
             ("SMPL-001-leak.mp4", false, Leaked),
             ("SMPL-001-LEAKED.mp4", false, Leaked),

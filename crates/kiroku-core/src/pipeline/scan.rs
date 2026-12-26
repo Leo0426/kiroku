@@ -502,7 +502,7 @@ mod tests {
         symlink(&source, &alias).unwrap();
         std::fs::write(source.join("ABC-123.mp4"), b"v").unwrap();
         let permissions = std::fs::metadata(&child).unwrap().permissions();
-        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&child, std::fs::Permissions::from_mode(0o000)).unwrap();
         let can_read = std::fs::read_dir(&child).is_ok();
         let filter = VideoFilter::new(&crate::video_filter::ScanCfg { min_video_mb: 0, ..Default::default() });
         let result = scan_summary(std::slice::from_ref(&alias), None, &filter, &CancellationToken::new());

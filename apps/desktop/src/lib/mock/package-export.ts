@@ -63,7 +63,7 @@ export function mockPackageExport(ctx:Context):PackageExportApi {
           if(movie.poster)await add('poster',code+'-poster.jpg',movie.poster)
           if(movie.fanart)await add('fanart',code+'-fanart.jpg',movie.fanart)
           if(kinds.includes('sidecar'))pkg.metadata[code]=meta
-          else if(kinds.includes('nfo')){const {favorite:_,locked_fields,placements,hosted_actor_images,raw_sources,...publicMeta}=meta;pkg.metadata[code]=publicMeta}
+          else if(kinds.includes('nfo')){const {favorite:_,personal,media_info,locked_fields,placements,hosted_actor_images,raw_sources,...publicMeta}=meta;pkg.metadata[code]=publicMeta}
           const avatarNames=new Set<string>()
           if(kinds.includes('avatar'))for(const actor of meta.actors){
             if(movie.localActorNames?.includes(actor.name) || (actor.thumb && meta.hosted_actor_images?.[actor.thumb])) {

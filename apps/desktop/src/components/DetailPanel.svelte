@@ -15,6 +15,8 @@
   import ActorAvatar from './ActorAvatar.svelte'
   import ActorHosting from './ActorHosting.svelte'
   import FieldSources from './FieldSources.svelte'
+  import MediaAnalysis from './MediaAnalysis.svelte'
+  import PersonalEditor from './PersonalEditor.svelte'
   import MetadataEditor from './MetadataEditor.svelte'
   import ArtworkEditor from './ArtworkEditor.svelte'
   import SupplementFiles from './SupplementFiles.svelte'
@@ -269,6 +271,8 @@
             {#if meta.original_title && meta.original_title !== meta.title}<p class="orig">{meta.original_title}</p>{/if}
             <div class="facts">
               {#if detail.year}<span>{meta.release_date ?? detail.year}</span>{/if}
+              {#if meta.personal?.watched}<span>已看</span>{/if}
+              {#if meta.personal?.rating}<span>个人评分 {meta.personal.rating} 分</span>{/if}
               {#if meta.runtime_min}<span>{meta.runtime_min} 分钟</span>{/if}
               {#if detail.contentType}<span>{CONTENT_TYPE_LABEL[detail.contentType] ?? detail.contentType}</span>{/if}
               {#if meta.scores.length}
@@ -311,6 +315,7 @@
             <LanguageExport onactive={active => activeTools.LanguageExport = active} {meta} onsaved={() => attempt++} />
             <SupplementFiles {code} onactive={active => activeTools.SupplementFiles = active} onsaved={() => attempt++} />
             <PackageExport {code} onactive={active => activeTools.PackageExport = active} />
+            <PersonalEditor {meta} onactive={active => activeTools.PersonalEditor = active} onsaved={() => attempt++} />
           {/key}
         </div>
       </div>
@@ -368,6 +373,9 @@
             {/each}
           </ul>
           <p class="faint dir mono" title={detail.dir}>{detail.dir}</p>
+          {#key `${code}:${app.settings?.library_root}`}
+            <MediaAnalysis {detail} onactive={active => activeTools.MediaAnalysis = active} onsaved={() => attempt++} />
+          {/key}
         </section>
         <FieldSources {meta} />
       </div>

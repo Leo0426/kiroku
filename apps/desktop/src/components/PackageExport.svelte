@@ -15,7 +15,7 @@
 
   let {query={}, code, onactive}:{query?:Query;code?:string;onactive?:(active:boolean)=>void}=$props()
   const options:{kind:PackageFileKind;label:string}[]=[
-    {kind:'nfo',label:'NFO'},{kind:'sidecar',label:'kiroku.json（含收藏与人工锁定）'},
+    {kind:'nfo',label:'NFO'},{kind:'sidecar',label:'kiroku.json（含收藏、观看记录、个人备注和人工锁定）'},
     {kind:'poster',label:'海报'},{kind:'fanart',label:'背景图'},{kind:'avatar',label:'本地演员头像'},
     {kind:'subtitle',label:'字幕'},{kind:'video',label:'视频'},
   ]

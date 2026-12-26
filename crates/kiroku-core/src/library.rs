@@ -77,11 +77,13 @@ pub enum Sort {
 /// 海报墙可筛选的维度;值来自 sidecar(角标来自整理时的相位与视频文件名)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum FacetKind { Tag, Actor, Studio, Series, Badge, Favorite }
+pub enum FacetKind { Tag, Actor, Studio, Series, Badge, Favorite, Watched, PersonalRating, Resolution, VideoCodec, AudioCodec, SubtitleTrack, MultiVersion }
 
 impl FacetKind {
     fn as_str(self) -> &'static str {
-        match self { Self::Tag => "tag", Self::Actor => "actor", Self::Studio => "studio", Self::Series => "series", Self::Badge => "badge", Self::Favorite => "favorite" }
+        match self { Self::Tag => "tag", Self::Actor => "actor", Self::Studio => "studio", Self::Series => "series", Self::Badge => "badge", Self::Favorite => "favorite", Self::Watched => "watched", Self::PersonalRating => "personalRating",
+            Self::Resolution => "resolution", Self::VideoCodec => "videoCodec",
+            Self::AudioCodec => "audioCodec", Self::SubtitleTrack => "subtitleTrack", Self::MultiVersion => "multiVersion" }
     }
 }
 
@@ -111,7 +113,7 @@ pub struct Query {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum MissingField { Poster, Score, Year }
+pub enum MissingField { Poster, Score, Year, Title, Plot, Actors, Tags, Studio, Runtime, Fanart, MediaInfo }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +130,8 @@ pub struct MovieCard {
     pub added_at: i64,
     pub parts: usize,
     pub favorite: bool,
+    pub watched: bool,
+    pub personal_rating: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -136,6 +140,8 @@ pub struct MovieFile {
     pub path: String,
     pub part: Option<u8>,
     pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_info: Option<crate::media_info::MediaInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,6 +175,10 @@ pub struct Facets {
     pub studios: Vec<(String, usize)>,
     pub series: Vec<(String, usize)>,
     pub badges: Vec<(String, usize)>,
+    pub resolutions: Vec<(String, usize)>,
+    pub video_codecs: Vec<(String, usize)>,
+    pub audio_codecs: Vec<(String, usize)>,
+    pub subtitle_tracks: Vec<(String, usize)>,
     pub favorites: usize,
 }
 
@@ -187,6 +197,8 @@ fn facets_of<'a>(m: &Metadata, files: impl IntoIterator<Item = &'a str>) -> std:
         if let Some(code) = crate::code::parse_code(name) { phase.merge(&crate::badge::Phase::of(&code)) }
     }
     out.extend(phase.stems().into_iter().map(|(_, stem)| (FacetKind::Badge, stem)));
+    if m.personal.watched { out.insert((FacetKind::Watched, "yes".into())); }
+    if let Some(rating) = m.personal.rating { out.insert((FacetKind::PersonalRating, rating.to_string())); }
     if m.favorite { out.insert((FacetKind::Favorite, "yes".into())); }
     out
 }
@@ -349,18 +361,20 @@ impl Library {
         let meta = contents.metadata(dir)?;
         let mut videos = Vec::new();
         for entry in &contents.videos {
-            let size = if entry.file_type()?.is_symlink() {
+            let stat = if entry.file_type()?.is_symlink() {
                 let meta = meta.as_ref().ok_or_else(|| io::Error::other("未登记媒体链接"))?;
                 let path = crate::placement::resolve_media_cancellable(&self.root, dir, &entry.path(), meta, cancel)?;
-                fs::metadata(path)?.len()
+                fs::metadata(path)?
             } else {
                 match entry.metadata() {
-                    Ok(metadata) => metadata.len(),
+                    Ok(metadata) => metadata,
                     Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e.into()),
                 }
             };
-            videos.push((entry.file_name().to_string_lossy().into_owned(), size));
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let analyzed = meta.as_ref().and_then(|m| m.media_info.get(&name)).is_some_and(|i| i.matches(&stat));
+            videos.push((name, stat.len(), analyzed));
         }
         let Some(meta) = meta.filter(|_| !videos.is_empty()) else {
             self.conn.execute("DELETE FROM movie WHERE dir = ?1", params![rel])?;
@@ -376,7 +390,7 @@ impl Library {
         Ok(Some(meta.code))
     }
 
-    fn upsert(&self, m: &Metadata, rel_dir: &str, dir: &Path, videos: &[(String, u64)], contents: &MovieDirectory, cancel: &CancellationToken) -> Result<()> {
+    fn upsert(&self, m: &Metadata, rel_dir: &str, dir: &Path, videos: &[(String, u64, bool)], contents: &MovieDirectory, cancel: &CancellationToken) -> Result<()> {
         let f = &m.fields;
         let actors: Vec<&str> = f.actors.iter().map(|a| a.name.as_str()).collect();
         let search = [
@@ -412,7 +426,7 @@ impl Library {
             ],
         )?;
         self.conn.execute("DELETE FROM file WHERE code = ?1", params![m.code])?;
-        for (name, size) in videos {
+        for (name, size, _) in videos {
             let part = parse_file_info(name).cd;
             self.conn.execute(
                 "INSERT OR REPLACE INTO file(code,rel_path,part,size) VALUES(?1,?2,?3,?4)",
@@ -420,7 +434,20 @@ impl Library {
             )?;
         }
         self.conn.execute("DELETE FROM movie_facet WHERE code = ?1", params![m.code])?;
-        for (kind, value) in facets_of(m, videos.iter().map(|(name, _)| name.as_str())) {
+        let mut facets = facets_of(m, videos.iter().map(|(name, ..)| name.as_str()));
+        for (name, _, valid) in videos {
+            if !valid { continue; }
+            let info = &m.media_info[name];
+            // Record which individual files still match the measured size and modification time.
+            self.conn.execute("INSERT INTO movie_facet(code,kind,value) VALUES(?1,'mediaFile',?2)", params![m.code,name])?;
+            for video in &info.video {
+                facets.insert((FacetKind::Resolution, format!("{}×{}", video.width,video.height)));
+                facets.insert((FacetKind::VideoCodec,video.codec.clone()));
+            }
+            facets.extend(info.audio.iter().map(|a|(FacetKind::AudioCodec,a.codec.clone())));
+            facets.extend(info.subtitles.iter().map(|t|(FacetKind::SubtitleTrack,t.language.clone().unwrap_or_else(||"und".into()))));
+        }
+        for (kind, value) in facets {
             self.conn.execute("INSERT INTO movie_facet(code,kind,value) VALUES(?1,?2,?3)", params![m.code, kind.as_str(), value])?;
         }
         Ok(())
@@ -522,15 +549,27 @@ impl Library {
         }
         let mut items:Vec<MovieCard>=rows.into_iter().map(|(card,_)|card).collect();
         drop(statement);
-        self.mark_favorites(&mut items)?;
+        self.mark_personal(&mut items)?;
         if let Some(transaction)=transaction {transaction.commit()?;}
         Ok(Page{total,items})
     }
 
-    /// 卡片的收藏标记来自维度表(与 sidecar 同步写入)。
-    fn mark_favorites(&self, cards: &mut [MovieCard]) -> Result<()> {
-        let mut statement = self.conn.prepare_cached("SELECT 1 FROM movie_facet WHERE code = ?1 AND kind = 'favorite'")?;
-        for card in cards { card.favorite = statement.exists(params![card.code])?; }
+    /// Read only card-level flags, without parsing sidecars or loading notes into the list.
+    fn mark_personal(&self, cards: &mut [MovieCard]) -> Result<()> {
+        let mut statement = self.conn.prepare_cached(
+            "SELECT kind,value FROM movie_facet WHERE code = ?1 AND kind IN ('favorite','watched','personalRating')"
+        )?;
+        for card in cards {
+            let mut rows = statement.query(params![card.code])?;
+            while let Some(row) = rows.next()? {
+                match row.get_ref(0)?.as_str().unwrap_or_default() {
+                    "favorite" => card.favorite = true,
+                    "watched" => card.watched = true,
+                    "personalRating" => card.personal_rating = row.get::<_,String>(1)?.parse().ok(),
+                    _ => {}
+                }
+            }
+        }
         Ok(())
     }
 
@@ -548,6 +587,8 @@ impl Library {
             added_at: r.get(7).unwrap_or(0),
             parts: r.get::<_, i64>(8).unwrap_or(0) as usize,
             favorite: false,
+            watched: false,
+            personal_rating: None,
         }
     }
 
@@ -562,15 +603,24 @@ impl Library {
             )
             .optional()?;
         let Some((mut card, meta_json, rel_dir, fanart_version)) = row else { return Ok(None) };
-        self.mark_favorites(std::slice::from_mut(&mut card))?;
+        self.mark_personal(std::slice::from_mut(&mut card))?;
         let mut st = self.conn.prepare("SELECT rel_path,part,size FROM file WHERE code = ?1 ORDER BY COALESCE(part,0), rel_path")?;
-        let files = st
+        let mut files = st
             .query_map(params![code], |r| {
-                Ok(MovieFile { path: self.abs(&r.get::<_, String>(0)?).to_string_lossy().into_owned(), part: r.get::<_, Option<u8>>(1)?, size: r.get::<_, i64>(2)? as u64 })
+                Ok(MovieFile { path: self.abs(&r.get::<_, String>(0)?).to_string_lossy().into_owned(), part: r.get::<_, Option<u8>>(1)?, size: r.get::<_, i64>(2)? as u64, media_info: None })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         let dir = self.abs(&rel_dir);
         let meta: Metadata = serde_json::from_str(&meta_json).unwrap_or_default();
+        if !meta.media_info.is_empty() {
+            let mut measured = self.conn.prepare_cached("SELECT 1 FROM movie_facet WHERE code=?1 AND kind='mediaFile' AND value=?2")?;
+            for file in &mut files {
+                let name = Path::new(&file.path).file_name().unwrap_or_default().to_string_lossy();
+                if measured.exists(params![code, name])? {
+                    file.media_info = meta.media_info.get(name.as_ref()).cloned();
+                }
+            }
+        }
         crate::append::confined_path(&self.root, &dir)?;
         let contents = MovieDirectory::read(&dir, &CancellationToken::new())?;
         let fanart = contents.artwork(&meta).1.map(|path| path.to_string_lossy().into_owned());
@@ -596,7 +646,9 @@ impl Library {
                 .collect::<std::result::Result<Vec<_>, _>>()?)
         };
         let favorites = self.conn.query_row("SELECT COUNT(*) FROM movie_facet WHERE kind = 'favorite'", [], |r| r.get::<_, i64>(0))? as usize;
-        Ok(Facets { total, years, content_types, tags: values(FacetKind::Tag)?, actors: values(FacetKind::Actor)?, studios: values(FacetKind::Studio)?, series: values(FacetKind::Series)?, badges: values(FacetKind::Badge)?, favorites })
+        Ok(Facets { total, years, content_types, tags: values(FacetKind::Tag)?, actors: values(FacetKind::Actor)?, studios: values(FacetKind::Studio)?, series: values(FacetKind::Series)?, badges: values(FacetKind::Badge)?, favorites,
+            resolutions: values(FacetKind::Resolution)?, video_codecs: values(FacetKind::VideoCodec)?,
+            audio_codecs: values(FacetKind::AudioCodec)?, subtitle_tracks: values(FacetKind::SubtitleTrack)? })
     }
 
     /// 某番号的评分来源(详情页展示用)。
@@ -763,15 +815,17 @@ mod tests {
     fn facet_filters_combine_and_survive_a_full_rebuild() {
         let (_d, root, library) = lib();
         for (m, file) in [
-            (faceted("AAA-111", "Foo", &["Drama"], "S1", None), "AAA-111-C.mp4"),
+            (faceted("AAA-111", "Foo", &["Drama"], "S1", None), "AAA-111-LTX-C.mp4"),
             (faceted("BBB-222", "Bar", &["Drama", "Comedy"], "S2", None), "BBB-222.mp4"),
-            (faceted("CCC-333", "Foo", &[], "S1", Some("X")), "CCC-333-4K.mp4"),
+            (faceted("CCC-333", "Foo", &[], "S1", Some("X")), "CCC-333-U-4K.mp4"),
         ] { let dir = place(&root, &m, file); library.reindex_dir(&dir).unwrap(); }
         let check = |library: &Library| {
             assert_eq!(codes(library, vec![f(FacetKind::Actor, "Foo")]), ["AAA-111", "CCC-333"]);
             assert_eq!(codes(library, vec![f(FacetKind::Actor, "Foo"), f(FacetKind::Badge, "subtitle")]), ["AAA-111"]);
             assert_eq!(codes(library, vec![f(FacetKind::Tag, "Drama")]), ["AAA-111", "BBB-222"]);
             assert_eq!(codes(library, vec![f(FacetKind::Studio, "S1"), f(FacetKind::Series, "X")]), ["CCC-333"]);
+            assert_eq!(codes(library, vec![f(FacetKind::Badge, "ltx")]), ["AAA-111"]);
+            assert_eq!(codes(library, vec![f(FacetKind::Badge, "cracked")]), ["CCC-333"]);
             assert_eq!(codes(library, vec![f(FacetKind::Badge, "4k")]), ["CCC-333"]);
             assert!(codes(library, vec![f(FacetKind::Tag, "Drama"), f(FacetKind::Tag, "Missing")]).is_empty());
             assert_eq!(library.list(&Query { filters: vec![f(FacetKind::Actor, "Foo")], ..Default::default() }).unwrap().total, 2);
@@ -1190,7 +1244,7 @@ mod tests {
         let movie = place(&root, &meta("AAA-111", "Alpha", "Foo", "2021-01-01"), "AAA-111.mp4");
         l.reindex_dir(&movie).unwrap();
         let paths = [movie.join("kiroku.json"), movie.join("AAA-111.nfo")];
-        for path in &paths { fs::set_permissions(path, fs::Permissions::from_mode(0)).unwrap(); }
+        for path in &paths { fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap(); }
         let result = l.rebuild(&CancellationToken::new(), &mut |_,_| {});
         for path in &paths { fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap(); }
         assert!(result.is_err());

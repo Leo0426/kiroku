@@ -1,7 +1,7 @@
 //! Read companions of scanned source videos. Paths and the NFO snapshot live
 //! only for the import session; output metadata belongs to its new directory.
 use super::{ImageCandidate, ScanItem, VIDEO_EXT};
-use crate::{code::Code, metadata::Metadata, organize::Op};
+use crate::{code::Code, directory_identity::DirectoryIdentity, metadata::Metadata, organize::Op};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
@@ -12,64 +12,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const NFO_LIMIT: usize = 4 * 1024 * 1024;
-
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryIdentity {
-    device: u64,
-    inode: u64,
-    generation: DirectoryGeneration,
-}
-
-#[cfg(unix)]
-#[derive(Debug, PartialEq, Eq)]
-enum DirectoryGeneration {
-    Birth(std::time::SystemTime),
-    Change(i64, i64),
-}
-
-#[cfg(unix)]
-impl DirectoryIdentity {
-    fn capture(dir: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-
-        let metadata = fs::symlink_metadata(dir)?;
-        if !metadata.is_dir() {
-            return Err(io::Error::other("来源配套路径不是目录"));
-        }
-        // Retain an identity instead of holding one open directory per imported movie.
-        // On filesystems without a birth time, reject a changed directory conservatively.
-        let generation = match metadata.created() {
-            Ok(time) if time != std::time::UNIX_EPOCH => DirectoryGeneration::Birth(time),
-            _ => DirectoryGeneration::Change(metadata.ctime(), metadata.ctime_nsec()),
-        };
-        Ok(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            generation,
-        })
-    }
-}
-
-#[cfg(not(unix))]
-#[derive(Debug, PartialEq, Eq)]
-struct DirectoryIdentity(same_file::Handle);
-
-#[cfg(not(unix))]
-impl DirectoryIdentity {
-    fn capture(dir: &Path) -> io::Result<Self> {
-        same_file::Handle::from_path(dir).map(Self)
-    }
-}
-
-impl DirectoryIdentity {
-    fn verify(&self, dir: &Path) -> io::Result<()> {
-        if Self::capture(dir)? != *self {
-            return Err(io::Error::other("来源目录已变化"));
-        }
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalImport {
@@ -150,6 +92,14 @@ pub(super) fn discover(
     items: &[ScanItem],
     cancel: &CancellationToken,
 ) -> HashMap<String, Arc<LocalImport>> {
+    discover_selected(items, None, cancel)
+}
+
+pub(super) fn discover_selected(
+    items: &[ScanItem],
+    wanted: Option<&str>,
+    cancel: &CancellationToken,
+) -> HashMap<String, Arc<LocalImport>> {
     let mut dirs = BTreeMap::<&Path, Vec<(&ScanItem, &Code)>>::new();
     for item in items {
         if let (Some(dir), Some(code)) = (item.path.parent(), item.code.as_ref()) {
@@ -160,6 +110,9 @@ pub(super) fn discover(
     for (dir, items) in dirs {
         if cancel.is_cancelled() {
             break;
+        }
+        if wanted.is_some_and(|id| !items.iter().any(|(_, code)| code.id == id)) {
+            continue;
         }
         let Ok(canonical) = dir.canonicalize() else {
             continue;
@@ -207,6 +160,9 @@ pub(super) fn discover(
         }
         let unique_group = groups.len() == 1;
         for (id, mut group) in groups {
+            if wanted.is_some_and(|code| code != id) {
+                continue;
+            }
             group.sort_by_key(|(item, code)| {
                 (
                     code.part.unwrap_or(0),
@@ -277,7 +233,7 @@ impl LocalImport {
     pub fn beside(item: &ScanItem, scan: &[ScanItem], cancel: &CancellationToken) -> Option<Arc<Self>> {
         let code = item.code.as_ref()?;
         let siblings = scan.iter().filter(|s| s.path.parent() == item.path.parent()).cloned().collect::<Vec<_>>();
-        let found = discover(&siblings, cancel).remove(&code.id);
+        let found = discover_selected(&siblings, Some(&code.id), cancel).remove(&code.id);
         if found.is_some() || cancel.is_cancelled() { return found; }
         let dir = item.path.parent()?.canonicalize().ok()?;
         if !fs::symlink_metadata(dir.join(".actors")).ok()?.is_dir() { return None; }

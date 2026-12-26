@@ -1,4 +1,4 @@
-import type { FacetKind, Query } from './types'
+import { MISSING_LABEL, type FacetKind, type Query } from './types'
 
 export type Layout = 'posters' | 'list'
 export type Density = 'compact' | 'comfortable' | 'large'
@@ -9,7 +9,7 @@ export interface BrowserState {
   saved: SavedView[]; recent: string[]
 }
 const KEY = 'kiroku-library-browser-v1'
-const kinds: FacetKind[] = ['tag', 'actor', 'studio', 'series', 'badge', 'favorite']
+const kinds: FacetKind[] = ['tag', 'actor', 'studio', 'series', 'badge', 'favorite', 'multiVersion', 'watched', 'personalRating', 'resolution', 'videoCodec', 'audioCodec', 'subtitleTrack']
 export function cleanQuery(raw: unknown): Query {
   const q = raw && typeof raw === 'object' ? raw as Query : {}
   return {
@@ -19,7 +19,7 @@ export function cleanQuery(raw: unknown): Query {
     sort: ['added', 'title', 'year', 'score'].includes(q.sort ?? '') ? q.sort : 'added',
     reverse: q.reverse === true,
     minScore: Number.isInteger(q.minScore) && q.minScore! >= 0 && q.minScore! <= 100 ? q.minScore : undefined,
-    missing: ['poster', 'score', 'year'].includes(q.missing ?? '') ? q.missing : undefined,
+    missing: Object.hasOwn(MISSING_LABEL, q.missing ?? '') ? q.missing : undefined,
     filters: Array.isArray(q.filters) ? q.filters.filter(f => f && kinds.includes(f.kind) && typeof f.value === 'string' && f.value.length > 0 && f.value.length <= 300).slice(0, 30).filter((f, i, a) => a.findIndex(x => x.kind === f.kind && x.value === f.value) === i).map(f => ({ kind: f.kind, value: f.value })) : [],
   }
 }

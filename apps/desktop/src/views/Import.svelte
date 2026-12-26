@@ -11,6 +11,8 @@
   import ProgressBar from '../components/ProgressBar.svelte'
   import PopupNotice from '../components/PopupNotice.svelte'
   import LoadingStatus from '../components/LoadingStatus.svelte'
+  import ImportMetadataEditor from '../components/ImportMetadataEditor.svelte'
+  let editCode = $state<string | null>(null)
   import ResultCard from '../components/ResultCard.svelte'
   import StatusPill from '../components/StatusPill.svelte'
   import { presetSettingsTab } from './Settings.svelte'
@@ -86,7 +88,7 @@
       .map(([l, n]) => `${l} ${n}`)
       .join('、'),
   )
-  const MOSAIC_LABEL: Record<string, string> = { uncensored: '无码', cracked: '破解', leaked: '流出' }
+  const MOSAIC_LABEL: Record<string, string> = { uncensored: '无码', cracked: '破解', ltx: 'LTX', leaked: '流出' }
   function tags(it: ScanItem): { text: string; tone: 'neutral' | 'accent' | 'info' }[] {
     const out: { text: string; tone: 'neutral' | 'accent' | 'info' }[] = []
     if (it.code && it.code.content_type !== 'censored') out.push({ text: CONTENT_TYPE_LABEL[it.code.content_type] ?? it.code.content_type, tone: 'info' })
@@ -136,6 +138,10 @@
   <p class="hint">更改目标会切换应用的媒体库。{#if flow.step === 'plan'}切换后需要重新扫描和预览。{/if}</p>
 {/snippet}
 
+{#if editCode}
+  <ImportMetadataEditor code={editCode} onclose={() => (editCode = null)} onsave={(code, preview) => { flow.acceptEdit(code, preview); editCode = null }} />
+{/if}
+
 {#snippet scanRow(it: ScanItem)}
   <div class="trow scanrow">
     <div class="cell file"><span class="name" title={it.path}>{baseName(it.path)}</span><span class="faint sub">{shortPath(parentOf(it.path), 60)}</span>
@@ -143,7 +149,9 @@
     </div>
     <div class="cell"><CodeEditor code={it.code?.id ?? null} bind:draft={codeDrafts[it.id]} error={flow.codeErrors[it.id]} disabled={flow.busy} onsubmit={(t) => flow.setCode(it.id, t)} /></div>
     <div class="cell tagcell">{#each tags(it) as t (t.text)}<StatusPill tone={t.tone}>{t.text}</StatusPill>{/each}</div>
-    <div class="cell size tnum faint">{fmtBytes(it.size)}</div>
+    <div class="cell size tnum faint">{fmtBytes(it.size)}
+      {#if it.code && !flow.busy}<button class="btn sm ghost" type="button" aria-label="编辑资料 {it.code.id}" onclick={() => (editCode = it.code!.id)}>编辑资料</button>{/if}
+    </div>
   </div>
 {/snippet}
 
@@ -158,6 +166,9 @@
       {/if}
       {#if flow.notes[code]}<span class="note-warn err" title={flow.notes[code]}>{flow.notes[code]}</span>{/if}
       {#if !flow.busy && urlFor !== code}
+        {#if flow.statuses[code]?.kind !== 'found'}
+          <button class="btn sm" type="button" aria-label="手动补录 {code}" onclick={() => (editCode = code)}>手动补录</button>
+        {/if}
         <button class="btn sm ghost" type="button" aria-label="为 {code} 指定详情页" title="搜索没找到或找错时，用某个站点的详情页地址刮削" onclick={() => { urlFor = code; urlText = '' }}>指定详情页</button>
       {/if}
       {#if urlFor === code}
@@ -284,7 +295,7 @@
             </div>
             <div class="grid local-results">
               {#each (showAllLocal ? flow.localReady : flow.localReady.slice(0, 6)) as item (item.code)}
-                <ResultCard code={item.code} p={flow.foundByCode[item.code] ?? item.preview} note={flow.notes[item.code]} busy={flow.busy} onrefresh={() => flow.rescrape(item.code)} />
+                <ResultCard code={item.code} onedit={() => (editCode = item.code)} p={flow.foundByCode[item.code] ?? item.preview} note={flow.notes[item.code]} busy={flow.busy} onrefresh={() => flow.rescrape(item.code)} />
               {/each}
             </div>
             {#if flow.localReady.length > 6}<button class="btn sm ghost local-more" type="button" onclick={() => (showAllLocal = !showAllLocal)}>{showAllLocal ? '收起本地资料' : `查看全部 ${flow.localReady.length} 部`}</button>{/if}
@@ -359,7 +370,7 @@
           {@const cache=flow.scrapeSummary.cache}
           <p class="hint" aria-label="来源缓存摘要">来源缓存：复用 {cache.reused} · 缺失 {cache.missing} · 配置失效 {cache.invalidated} · 损坏 {cache.corrupt} · 不可读 {cache.unreadable}；仅缓存模式跳过 {cache.skippedMovies} 部。统计按来源请求计。</p>
           {/if}
-          <p class="hint">{flow.scrape.running ? '可以切换到其他页面，查询会继续进行。' : flow.foundIds.length ? '找到信息的影片可以继续预览整理，其余影片可重试或暂时跳过。' : '还没有可整理的影片，请重试查询或返回检查番号。'}</p>
+          <p class="hint">{flow.scrape.running ? '可以切换到其他页面，查询会继续进行。' : flow.foundIds.length ? '找到信息的影片可以继续预览整理，其余影片可重试或暂时跳过。' : '手动补录标题后即可整理，也可重试或返回检查番号。'}</p>
         </section>
 
         {#if flow.scrape.running && activeCodes.length}
@@ -369,7 +380,7 @@
           <section class="card" aria-label="需要处理的影片">
             <div class="section-head"><div class="section-title"><h2>需要处理 · {issueCodes.length} 部</h2>
               {#if !flow.scrape.running && flow.retryCodes.length}<button class="btn sm" onclick={() => flow.startScrape()}>重试未完成（{flow.retryCodes.length} 部）</button>{/if}
-            </div><p class="hint">查询失败或未找到信息的影片会跳过；已找到信息的影片仍可继续整理。</p></div>
+            </div><p class="hint">可手动补录、指定详情页或重试。未补齐的影片会跳过。</p></div>
             <div class="table">{@render statusRows(issueCodes)}</div>
           </section>
         {/if}
@@ -377,7 +388,7 @@
           <details class="card disclosure" bind:open={foundOpen}>
             <summary>查看已找到的影片 · {flow.found.length} 部</summary>
             <section class="results" aria-label="已找到的影片">
-              {#if foundOpen}<div class="grid">{#each flow.found as f (f.code)}<ResultCard code={f.code} p={f.preview} note={flow.notes[f.code]} busy={flow.busy} onrefresh={f.preview.localAssets ? () => flow.rescrape(f.code) : undefined} />{/each}</div>{/if}
+              {#if foundOpen}<div class="grid">{#each flow.found as f (f.code)}<ResultCard code={f.code} onedit={() => (editCode = f.code)} p={f.preview} note={flow.notes[f.code]} busy={flow.busy} onrefresh={f.preview.localAssets ? () => flow.rescrape(f.code) : undefined} />{/each}</div>{/if}
             </section>
           </details>
         {/if}

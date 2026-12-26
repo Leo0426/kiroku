@@ -110,6 +110,7 @@
           <span class="badge score tnum"><Icon name="star" size={10} />{(card.score / 10).toFixed(1)}</span>
         {/if}
         {#if card.parts > 1}<span class="badge parts tnum">{card.parts} 个分片</span>{/if}
+        {#if card.watched && layout !== 'list'}<span class="badge watched"><Icon name="check" size={11} />已看</span>{/if}
         {#if card.favorite}<span class="badge fav" role="img" aria-label="已收藏" title="已收藏"><Icon name="star" size={11} /></span>{/if}
         <span class="play" aria-hidden="true"><Icon name="arrow-right" size={20} /></span>
       </div>
@@ -118,7 +119,7 @@
         <div class="sub"><span class="mono">{card.code}</span>{#if card.year}<span class="faint"> · {card.year}</span>{/if}</div>
         {#if layout === 'list'}<div class="sub">{card.actors.join(' / ') || '暂无演员资料'}</div>{/if}
       </div>
-      {#if layout === 'list'}<div class="row-facts"><span>{card.score === null ? '暂无评分' : `${(card.score / 10).toFixed(1)} 分`}</span><span>{card.parts} 个文件{card.favorite ? ' · 已收藏' : ''}{preview.cached ? ' · 缓存海报' : ''}</span></div>{/if}
+      {#if layout === 'list'}<div class="row-facts"><span>{card.score === null ? '暂无评分' : `${(card.score / 10).toFixed(1)} 分`}</span><span>{card.parts} 个文件{card.watched ? ' · 已看' : ''}{card.personalRating ? ` · 个人 ${card.personalRating} 分` : ''}{card.favorite ? ' · 已收藏' : ''}{preview.cached ? ' · 缓存海报' : ''}</span></div>{/if}
     </button>
     {#if preview.failed}
       <button type="button" class="btn sm poster-retry" data-poster-for={index} tabindex={tabIndex} {onfocus} aria-label="重试 {card.code} 的海报"
@@ -183,7 +184,8 @@
     border-radius: var(--r-pill); font-size: 10.5px; font-weight: 600; color: #fff;
     background: rgb(12 12 16 / 0.62); backdrop-filter: blur(8px);
   }
-  .cached { left: var(--s2); bottom: var(--s2); }
+  .cached, .watched { left: var(--s2); bottom: var(--s2); }
+  .poster:has(.cached) .watched { bottom: 34px; }
   .score { top: var(--s2); right: var(--s2); color: var(--accent-hover); }
   .parts { left: var(--s2); top: var(--s2); }
   .play {

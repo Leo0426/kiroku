@@ -40,6 +40,7 @@ pub struct Session {
     pub roots: Vec<PathBuf>,
     pub scan: Vec<ScanItem>,
     pub metas: HashMap<String, Metadata>,
+    pub import_edit: Option<(u64, Metadata)>,
     pub plans: Vec<PlanItem>,
     pub plan_settings: Option<Settings>,
     pub plan_token: Option<String>,

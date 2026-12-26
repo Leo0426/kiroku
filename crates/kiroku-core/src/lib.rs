@@ -10,6 +10,7 @@ pub mod code;
 pub mod journal;
 pub mod library;
 pub mod logging;
+pub mod media_info;
 pub mod media_server;
 pub mod nfo_read;
 pub mod metadata;
@@ -53,6 +54,7 @@ pub mod recovery;
 
 pub mod batch_edit;
 
+mod directory_identity;
 mod durable_fs;
 
 pub mod import_cache;

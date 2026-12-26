@@ -296,3 +296,48 @@ fn merge(xml:&str,before:&Metadata,after:&Metadata,explicit:&[&'static str])->io
     result.push_str(&xml[cursor..]);
     Ok(result)
 }
+
+pub(crate) fn fill_stream_details(xml: &str, info: &crate::media_info::MediaInfo) -> io::Result<Option<String>> {
+    let document = parse(xml)?;
+    let mut parents = document.nodes.iter().enumerate()
+        .filter(|(_, n)| n.parent == Some(0) && n.name == "fileinfo");
+    let fileinfo = parents.next();
+    if parents.next().is_some() { return Err(invalid("多个 fileinfo 节点，无法确定写入位置")); }
+    if let Some((index, _)) = fileinfo {
+        if document.nodes.iter().any(|n| n.parent == Some(index) && n.name == "streamdetails") {
+            return Ok(None);
+        }
+    }
+    let mut details = String::from("<streamdetails>");
+    for track in &info.video {
+        let codec = match track.codec.as_str() {
+            "AVC" => "h264", "HEVC" => "hevc", codec => codec,
+        };
+        details.push_str(&format!("<video><codec>{}</codec><width>{}</width><height>{}</height>",
+            super::esc(&codec.to_ascii_lowercase()), track.width, track.height));
+        if let Some(ms) = info.duration_ms {
+            details.push_str(&format!("<durationinseconds>{}</durationinseconds>", ms.div_ceil(1000)));
+        }
+        details.push_str("</video>");
+    }
+    for track in &info.audio {
+        details.push_str(&format!("<audio><codec>{}</codec>", super::esc(&track.codec.to_ascii_lowercase())));
+        if let Some(n) = track.channels { details.push_str(&format!("<channels>{n}</channels>")); }
+        if let Some(lang) = &track.language { details.push_str(&format!("<language>{}</language>", super::esc(lang))); }
+        details.push_str("</audio>");
+    }
+    for track in &info.subtitles {
+        details.push_str("<subtitle>");
+        if let Some(lang) = &track.language { details.push_str(&format!("<language>{}</language>", super::esc(lang))); }
+        details.push_str("</subtitle>");
+    }
+    details.push_str("</streamdetails>");
+    let mut updated = xml.to_owned();
+    match fileinfo {
+        Some((_, node)) if node.empty => updated.replace_range(node.start..node.end, &replace_content(xml,node,&details)),
+        Some((_, node)) => updated.insert_str(node.close_start, &details),
+        None => updated.insert_str(document.nodes[0].close_start, &format!("  <fileinfo>{details}</fileinfo>\n")),
+    }
+    parse(&updated)?;
+    Ok(Some(updated))
+}

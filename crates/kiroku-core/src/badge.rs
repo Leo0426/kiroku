@@ -1,11 +1,11 @@
 //! 封面角标(水印),对齐 amane `media/images.py` + `media/watermarks/`:
-//! 按文件相位在海报四角贴 PNG 角标——中字 / 无码 / 破解 / 流出 / 清晰度。
+//! 按文件相位在海报四角贴 PNG 角标——中字 / 无码 / 破解 / LTX / 流出 / 清晰度。
 //!
-//! - 角标图:内置 `assets/watermarks/*.png`(取自 amane,GPL-3.0,裁掉透明边并缩小);
+//! - 角标图:内置 `assets/watermarks/*.png`(含 amane 的 GPL-3.0 角标及 kiroku 自制角标);
 //!   用户可在 `<设置目录>/watermarks/{stem}.png` 放同名文件覆盖。
 //!   用户文件损坏则回退内置;都没有则跳过该枚。
 //! - 尺寸:角标高 = 图高 × scale(海报与横版封面同高时一样大),最小 16px。
-//! - 位置:每类各选一角;同角按「中字 → 无码 → 破解 → 流出 → 清晰度」向内叠(上角往下、下角往上),右角右对齐。
+//! - 位置:每类各选一角;同角按「中字 → 无码 → 破解 → LTX → 流出 → 清晰度」向内叠(上角往下、下角往上),右角右对齐。
 //!   `None` 表示该类不画(kiroku 补充,amane 只有四角)。
 
 use crate::code::{Code, ContentType, Mosaic};
@@ -25,6 +25,7 @@ const BUILTIN: &[(&str, &[u8])] = &[
     ("subtitle", include_bytes!("../assets/watermarks/subtitle.png")),
     ("uncensored", include_bytes!("../assets/watermarks/uncensored.png")),
     ("cracked", include_bytes!("../assets/watermarks/cracked.png")),
+    ("ltx", include_bytes!("../assets/watermarks/ltx.png")),
     ("leaked", include_bytes!("../assets/watermarks/leaked.png")),
     ("4k", include_bytes!("../assets/watermarks/4k.png")),
     ("8k", include_bytes!("../assets/watermarks/8k.png")),
@@ -52,6 +53,7 @@ pub enum Kind {
     Subtitle,
     Uncensored,
     Cracked,
+    Ltx,
     Leaked,
     Definition,
 }
@@ -63,6 +65,7 @@ pub struct Corners {
     pub subtitle: Option<Corner>,
     pub uncensored: Option<Corner>,
     pub cracked: Option<Corner>,
+    pub ltx: Option<Corner>,
     pub leaked: Option<Corner>,
     pub definition: Option<Corner>,
 }
@@ -70,7 +73,7 @@ pub struct Corners {
 impl Default for Corners {
     fn default() -> Self {
         let tl = Some(Corner::TopLeft);
-        Self { subtitle: tl, uncensored: tl, cracked: tl, leaked: tl, definition: tl }
+        Self { subtitle: tl, uncensored: tl, cracked: tl, ltx: tl, leaked: tl, definition: tl }
     }
 }
 
@@ -80,6 +83,7 @@ impl Corners {
             Kind::Subtitle => self.subtitle,
             Kind::Uncensored => self.uncensored,
             Kind::Cracked => self.cracked,
+            Kind::Ltx => self.ltx,
             Kind::Leaked => self.leaked,
             Kind::Definition => self.definition,
         }
@@ -115,6 +119,8 @@ pub struct Phase {
     /// 文件名无码标记或内容类型为无码(HEYZO 等不必带标记)
     pub uncensored: bool,
     pub cracked: bool,
+    #[serde(default)]
+    pub ltx: bool,
     pub leaked: bool,
     pub definition: Option<String>,
 }
@@ -133,6 +139,7 @@ impl Phase {
             self.subtitle.then_some("中文字幕"),
             self.uncensored.then_some("无码"),
             self.cracked.then_some("破解"),
+            self.ltx.then_some("LTX"),
             self.leaked.then_some("流出"),
             self.definition.as_deref().filter(|d| DEFINITIONS.contains(d)),
         ].into_iter().flatten().map(|label| format!("{VERSION_PREFIX}{label}")).collect()
@@ -144,6 +151,7 @@ impl Phase {
             "中文字幕" => phase.subtitle = true,
             "无码" => phase.uncensored = true,
             "破解" => phase.cracked = true,
+            "LTX" => phase.ltx = true,
             "流出" => phase.leaked = true,
             d if DEFINITIONS.contains(&d) => phase.definition = Some(d.into()),
             _ => return None,
@@ -156,6 +164,7 @@ impl Phase {
             subtitle: code.subtitled,
             uncensored: code.mosaic == Some(Mosaic::Uncensored) || code.content_type == ContentType::Uncensored,
             cracked: code.mosaic == Some(Mosaic::Cracked),
+            ltx: code.mosaic == Some(Mosaic::Ltx),
             leaked: code.mosaic == Some(Mosaic::Leaked),
             definition: code.definition.clone(),
         }
@@ -165,6 +174,7 @@ impl Phase {
         self.subtitle |= other.subtitle;
         self.uncensored |= other.uncensored;
         self.cracked |= other.cracked;
+        self.ltx |= other.ltx;
         self.leaked |= other.leaked;
         if let Some(d) = &other.definition {
             if self.definition.as_deref().is_none_or(|cur| definition_rank(d) < definition_rank(cur)) {
@@ -173,7 +183,7 @@ impl Phase {
         }
     }
 
-    /// 要贴的角标主干,顺序:中字 / 无码 / 破解 / 流出 / 清晰度。破解与流出同时出现时只取破解。
+    /// 要贴的角标主干,顺序:中字 / 无码 / 破解 / LTX / 流出 / 清晰度。破解与流出同时出现时只取破解。
     pub(crate) fn stems(&self) -> Vec<(Kind, String)> {
         let mut out = vec![];
         if self.subtitle {
@@ -184,7 +194,11 @@ impl Phase {
         }
         if self.cracked {
             out.push((Kind::Cracked, "cracked".into()));
-        } else if self.leaked {
+        }
+        if self.ltx {
+            out.push((Kind::Ltx, "ltx".into()));
+        }
+        if self.leaked && !self.cracked {
             out.push((Kind::Leaked, "leaked".into()));
         }
         if let Some(d) = &self.definition {
@@ -329,6 +343,22 @@ mod tests {
     }
 
     #[test]
+    fn ltx_has_its_own_stamp_and_corner() {
+        let cfg: BadgeCfg = serde_json::from_str(r#"{"enabled":true,"corners":{"cracked":null,"ltx":"bottom_right"}}"#).unwrap();
+        assert_eq!(stems(&cfg, "SMPL-001-LTX-C-4K.mp4"), [
+            ("subtitle".into(), Corner::TopLeft), ("ltx".into(), Corner::BottomRight), ("4k".into(), Corner::TopLeft),
+        ]);
+        assert!(stems(&cfg, "SMPL-001-U.mp4").is_empty());
+        assert!(load_stamp("ltx", None).is_some());
+        let old: Phase = serde_json::from_str(r#"{"subtitle":false,"uncensored":false,"cracked":true,"leaked":false}"#).unwrap();
+        assert_eq!(old.nfo_labels(), ["版本：破解"]);
+        let mut combined = old;
+        combined.merge(&phase("SMPL-001-LTX.mp4"));
+        assert_eq!(combined.nfo_labels(), ["版本：破解", "版本：LTX"]);
+        assert_eq!(combined.stems().len(), 2);
+    }
+
+    #[test]
     fn phases_merge_across_parts() {
         let mut p = phase("SMPL-001-CD1 720p.mp4");
         p.merge(&phase("SMPL-001-C-CD2 4K.mp4"));
@@ -340,6 +370,7 @@ mod tests {
     #[test]
     fn old_settings_fill_missing_corners() {
         let c: BadgeCfg = serde_json::from_str(r#"{"enabled":true,"corners":{"subtitle":"top_right"}}"#).unwrap();
+        assert_eq!(c.corners.ltx, Some(Corner::TopLeft));
         assert_eq!((c.corners.subtitle, c.corners.definition, c.scale), (Some(Corner::TopRight), Some(Corner::TopLeft), DEFAULT_SCALE));
     }
 

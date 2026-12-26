@@ -51,6 +51,7 @@ async fn bridge_network_prepare(app: AppHandle, probe: State<'_, Arc<Probe>>, sc
         *state.settings.lock().unwrap() = settings.clone();
         let mut session = state.session();
         session.scan = if scan_from_ui { Vec::new() } else { fixture.items.clone() };
+        session.import_edit = None;
         session.metas.clear(); session.plans.clear(); session.roots.clear(); session.plan_settings = None;
         let response = json!({"items":fixture.items,"settings":settings,"base":fixture.base,"inputRoot":fixture.input_root()});
         *probe.network.lock().unwrap() = Some(fixture);
@@ -206,7 +207,7 @@ async fn bridge_verify(probe: State<'_, Arc<Probe>>, journals: usize, exported: 
 #[tauri::command]
 async fn bridge_finish(app: AppHandle, probe: State<'_, Arc<Probe>>, passed: Vec<String>, error: Option<String>) -> Result<(), String> {
     let probe = probe.inner().clone();
-    let mut ok = error.is_none() && passed.len() == 13 && !app.state::<AppState>().job_running();
+    let mut ok = error.is_none() && passed.len() == 14 && !app.state::<AppState>().job_running();
     if let Some(error) = error { eprintln!("BRIDGE FAILED: {error}"); }
     // Failure cleanup releases only our gates/current synthetic or fixture task.
     if let Some(gate) = probe.announce.lock().unwrap().take() { gate.cancel(); }
@@ -263,6 +264,9 @@ fn control_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send +
 pub fn run(root: PathBuf, library: kiroku_core::library::Library, temp: tempfile::TempDir, assets: PathBuf) {
     let mut originals = BTreeMap::new();
     for code in ["SMPL-001","SMPL-002"] {
+        let dir = root.join(code);
+        fs::write(dir.join("sample.mp4"), include_bytes!("../crates/kiroku-core/tests/fixtures/media/sample.mp4")).unwrap();
+        library.reindex_dir(&dir).unwrap();
         for file in ["movie.nfo","kiroku.json","sample.mp4"] {
             let path=root.join(code).join(file); originals.insert(path.clone(),fs::read(path).unwrap());
         }

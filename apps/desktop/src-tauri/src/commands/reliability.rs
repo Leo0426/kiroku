@@ -174,6 +174,7 @@ pub async fn library_health(
     app: AppHandle,
     state: State<'_, AppState>,
     request_id: Option<String>,
+    duplicates: Option<bool>,
 ) -> CmdResult<kiroku_core::health::HealthReport> {
     let root = state.library_root().ok_or("请先设置媒体库")?;
     let settings = state.settings();
@@ -186,15 +187,21 @@ pub async fn library_health(
     };
     let ev = app.clone();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        kiroku_core::health::scan(&root, &cancel, &|done| {
+        let progress = |done: usize| {
             emit(
                 &ev,
                 "library:health-progress",
                 id,
                 serde_json::json!({"done":done}),
             )
-        })
-        .map_err(|e| e.to_string())
+        };
+        if duplicates.unwrap_or(false) {
+            kiroku_core::health::scan_with_duplicates(&root, &cancel, &progress, &|done, total| {
+                emit(&ev, "library:health-progress", id, serde_json::json!({"doneBytes": done, "totalBytes": total}));
+            })
+        } else {
+            kiroku_core::health::scan(&root, &cancel, &progress)
+        }.map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;

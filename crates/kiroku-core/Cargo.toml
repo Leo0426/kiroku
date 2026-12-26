@@ -16,6 +16,7 @@ async-trait.workspace = true
 tokio-util.workspace = true
 rusqlite.workspace = true
 quick-xml = "0.37"
+revelo = { version = "0.5.7", default-features = false }
 trash = "5"
 walkdir.workspace = true
 reqwest.workspace = true

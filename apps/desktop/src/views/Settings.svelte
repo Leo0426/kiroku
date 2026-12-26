@@ -10,6 +10,7 @@
 </script>
 
 <script lang="ts">
+  import { DEFAULT_FILE_TPL, PLEX_FILE_TPL } from '../lib/template-preview'
   import { onMount, tick, untrack } from 'svelte'
   import { slide } from 'svelte/transition'
   import { findSettings, type SettingLink } from '../lib/settings-search'
@@ -138,7 +139,6 @@
   }
 
   const logDir = $derived(/settings\.json$/.test(path) ? path.replace(/settings\.json$/, 'logs') : '')
-  const DEFAULT_FILE_TPL = '{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]'
   const DEFAULT_EXTRA = '(?i)sample|trailer|preview|预告|預告|样片|樣本|样本'
 
   // ---- 封面角标(对齐 amane:每类一角,同角按此顺序向内叠) ----
@@ -152,6 +152,7 @@
     { key: 'subtitle', label: '中字', stamp: '字幕' },
     { key: 'uncensored', label: '无码', stamp: '无码' },
     { key: 'cracked', label: '破解', stamp: '破解' },
+    { key: 'ltx', label: 'LTX', stamp: 'LTX' },
     { key: 'leaked', label: '流出', stamp: '流出' },
     { key: 'definition', label: '清晰度', stamp: '4K' },
   ]
@@ -334,7 +335,7 @@
     }
   }
   let templateSample=$state<import('../lib/types').TemplatePreview|null>(null)
-  $effect(()=>{const directory=s?.dir_template,file=s?.plex.naming?'{code}[-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}][ {title}][ - cd{cd?}]':s?.file_template;let alive=true;const timer=setTimeout(()=>{if(directory!=null&&file!=null)api.templatePreview(directory,file).then(p=>{if(alive)templateSample=p})},150);return ()=>{alive=false;clearTimeout(timer)}})
+  $effect(()=>{const directory=s?.dir_template,file=s?.plex.naming?PLEX_FILE_TPL:s?.file_template;let alive=true;const timer=setTimeout(()=>{if(directory!=null&&file!=null)api.templatePreview(directory,file).then(p=>{if(alive)templateSample=p})},150);return ()=>{alive=false;clearTimeout(timer)}})
 </script>
 
 <svelte:window bind:innerWidth={windowWidth} onbeforeunload={beforeUnload} />
@@ -444,11 +445,12 @@
     <section class="card">
       <div class="tipped"><h2>命名模板</h2><InfoTip label="模板语法与占位符"><p>actors/actresses 用「、」连接；runtime 为分钟，score 为 0–100 平均分。raw_name 是来源文件无扩展名名称，raw_dir 是来源父文件夹名称；ext 仅能用于目录模板，文件扩展名自动附加。每个名称最多 240 UTF-8 字节，实际截短将在整理预览中显示。</p><p>
         占位符:{'{code} {number} {title} {original_title} {actor} {actors} {actress} {actresses} {year} {release} {studio} {publisher} {series} {directors} {runtime} {score} {content_type} {prefix} {suffix} {raw_name} {raw_dir} {ext}'};{'{actor}'} 取首个女优;目录模板用 / 分层。
-        文件相位(可空):{'{cd?}'} 分集号、{'{sub?}'} 中字为 C、{'{mosaic?}'} 为 censored / uncensored / cracked / leaked、{'{def?}'} 清晰度。
+        文件相位(可空):{'{cd?}'} 分集号、{'{sub?}'} 中字为 C、{'{mosaic?}'} 为 censored / uncensored / cracked / ltx / leaked、{'{version?}'} 合并版本与字幕标记（如 LTX-C）、{'{def?}'} 清晰度。
+        文件名还可使用实测分辨率 {'{resolution?}'}（1920x1080）、视频编码 {'{vcodec?}'}（AVC）、音频编码 {'{acodec?}'}（AAC）。用到这些字段时才会读取视频轨道。
         可选组 <span class="mono">[ - {'{series}'}]</span>:值缺失、或组内可空占位符全为空时整段省略;<span class="mono">[[…]]</span> 保留时外加方括号。
         值映射 <span class="mono">{'{mosaic?|cracked=U,censored=}'}</span> 把原值改写成自定义文字。
       </p>
-<p>默认文件名保留分集与中字/破解/流出标记,如 <span class="mono">SSIS-001-UC.mp4</span>、<span class="mono">SSIS-001-CD2-C.mp4</span>;整理后再扫描或重建索引仍能识别。</p></InfoTip></div>
+<p>默认文件名保留分集与中字/破解/LTX/流出标记,如 <span class="mono">SSIS-001-UC.mp4</span>、<span class="mono">SSIS-001-CD2-C.mp4</span>;整理后再扫描或重建索引仍能识别。</p></InfoTip></div>
       <div class="row">
         <label class="label" for="tpl">目录模板</label>
         <input id="tpl" class="input grow mono" type="text" bind:value={s.dir_template} />
@@ -527,7 +529,8 @@
       <ul class="rules">
         <li><span class="mark subtitle">字幕</span><span class="mono">-C</span><span class="mono">-UC</span><span class="mono">-CH</span><span>字幕 / 中文</span></li>
         <li><span class="mark uncensored">无码</span><span>无码番号(HEYZO、六位日期号等)/ 无码 / uncensored</span></li>
-        <li><span class="mark cracked">破解</span><span class="mono">-U</span><span class="mono">-UC</span><span class="mono">-UMR</span><span class="mono">-LTX</span><span>破解 / cracked</span></li>
+        <li><span class="mark cracked">破解</span><span class="mono">-U</span><span class="mono">-UC</span><span class="mono">-UMR</span><span>破解 / cracked</span></li>
+        <li><span class="mark ltx">LTX</span><span class="mono">-LTX</span><span class="mono">-LTX-C</span><span>后者同时标记字幕</span></li>
         <li><span class="mark leaked">流出</span><span class="mono">-LEAK</span><span class="mono">-LEAKED</span><span>流出</span></li>
         <li><span class="mark definition">4K</span><span class="mono">4K</span><span class="mono">8K</span><span class="mono">2160p</span><span>内置 4K / 8K;其他清晰度需自备角标图</span></li>
       </ul>
@@ -535,7 +538,7 @@
         <span class="with-tip">自定义角标图<InfoTip label="自定义角标图"><p>在下面的文件夹里放同名 PNG(透明背景)即可替换内置样式;清晰度还可以补上内置没有的档位。</p>
       {#if stampDir}<div class="row"><span class="label">文件夹</span><span class="grow root mono">{stampDir}</span></div>{/if}
       <dl class="stamp-files">
-        {#each [['subtitle.png', '中字'], ['uncensored.png', '无码'], ['cracked.png', '破解'], ['leaked.png', '流出'], ['8k.png、4k.png、1440p.png、1080p.png、720p.png、480p.png、hd.png、sd.png', '清晰度']] as [f, d] (f)}
+        {#each [['subtitle.png', '中字'], ['uncensored.png', '无码'], ['cracked.png', '破解'], ['ltx.png', 'LTX'], ['leaked.png', '流出'], ['8k.png、4k.png、1440p.png、1080p.png、720p.png、480p.png、hd.png、sd.png', '清晰度']] as [f, d] (f)}
           <dt class="mono">{f}</dt><dd>{d}</dd>
         {/each}
       </dl></InfoTip></span>
@@ -932,6 +935,7 @@
   .mark.subtitle { background: #3dbd4a; }
   .mark.uncensored { background: #6c5ce0; }
   .mark.cracked { background: #d81b1b; }
+  .mark.ltx { background: #00668a; }
   .mark.leaked { background: #d4b000; }
   .mark.definition { background: #ffd400; color: #111; border-radius: 2px; }
   .badge-preview .mark.definition { padding: 0 calc(var(--bh) * 0.15); }

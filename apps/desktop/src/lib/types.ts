@@ -88,7 +88,7 @@ export type SkipReason = 'extra' | 'blacklisted' | 'tooSmall'
 export interface SkippedFile { path: string; size: number; reason: SkipReason }
 
 export type Corner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right'
-export type BadgeKind = 'subtitle' | 'uncensored' | 'cracked' | 'leaked' | 'definition'
+export type BadgeKind = 'subtitle' | 'uncensored' | 'cracked' | 'ltx' | 'leaked' | 'definition'
 /** 封面角标;corners 某类为 null 表示该类不贴 */
 export interface BadgeCfg { enabled: boolean; scale: number; poster: boolean; fanart: boolean; corners: Record<BadgeKind, Corner | null>; /** 随迁的外挂中文字幕也算中字 */ external_subtitle: boolean }
 
@@ -134,6 +134,7 @@ export const CONTENT_TYPE_LABEL: Record<string, string> = Object.fromEntries(CON
 
 export const SOURCE_NAMES: Record<string, string> = {
   local_nfo: '本地 NFO',
+  manual: '手工编辑',
   javdb: 'JavDB',
   javbus: 'JavBus',
   jav321: 'Jav321',
@@ -166,7 +167,7 @@ export const SOURCE_HINTS: Record<string, string> = {
 // 导入流程(pipeline)
 // ---------------------------------------------------------------------------
 
-export type Mosaic = 'censored' | 'uncensored' | 'cracked' | 'leaked'
+export type Mosaic = 'censored' | 'uncensored' | 'cracked' | 'ltx' | 'leaked'
 
 export interface FileInfo {
   number: string | null
@@ -197,6 +198,8 @@ export interface ScanItem {
   code: Code | null
 }
 
+export type ImportValues = Pick<Metadata, 'title' | 'plot' | 'actors' | 'tags' | 'studio' | 'publisher' | 'series' | 'release_date' | 'runtime_min' | 'directors'>
+export interface ImportDraft { token: number; values: ImportValues; preview: Preview }
 export interface LocalImportEntry { code: string; reusable: boolean; preview: Preview }
 export type ScanCodeUpdate = ScanItem & { localImports?: LocalImportEntry[] }
 
@@ -312,7 +315,7 @@ export interface EventMap {
   'job:started': { jobId: number; requestId: string }
   /** Progress only; catalog request ownership is established by job:started. */
   'library:catalog': {jobId:number; phase:string; done:number; total:number; code:string}
-  'batch:edit': {jobId:number;completed:number;failed:number}
+  'batch:edit': {jobId:number;completed:number;failed:number;code?:string}
   'actor:preview': {jobId:number;done:number;total:number}
   'nfo:export': {jobId:number;completed:number;failed:number}
   /** Progress cannot claim a media request; use its matching job:started event. */
@@ -330,6 +333,7 @@ export interface EventMap {
   'apply:done': ApplyDone
   'log:line': LogLineEvent
   'library:progress': ProgressEvent
+  'library:health-progress': {jobId:number; done?:number; doneBytes?:number; totalBytes?:number}
   'library:rebuilt': RebuiltEvent
   'library:changed': {jobId:number; root?:string}
   'plex:refreshed': { jobId: number; root: string; ok: boolean; message: string }
@@ -368,11 +372,16 @@ export interface RollbackResult { indexError: string | null; failures: string[];
 
 export type Sort = 'added' | 'title' | 'year' | 'score'
 
-export type FacetKind = 'tag' | 'actor' | 'studio' | 'series' | 'badge' | 'favorite'
+export const MISSING_LABEL = {
+  poster: '缺少海报', fanart: '缺少背景图', score: '缺少评分', year: '缺少年份',
+  title: '缺少标题', plot: '缺少简介', actors: '缺少演员', tags: '缺少标签',
+  studio: '缺少片商', runtime: '缺少时长', mediaInfo: '文件分析不完整',
+} as const
+export type FacetKind = 'tag' | 'actor' | 'studio' | 'series' | 'badge' | 'favorite' | 'multiVersion' | 'watched' | 'personalRating' | 'resolution' | 'videoCodec' | 'audioCodec' | 'subtitleTrack'
 export interface FacetFilter { kind: FacetKind; value: string }
-export const FACET_LABEL: Record<FacetKind, string> = { tag: '标签', actor: '演员', studio: '片商', series: '系列', badge: '角标', favorite: '收藏' }
+export const FACET_LABEL: Record<FacetKind, string> = { tag: '标签', actor: '演员', studio: '片商', series: '系列', badge: '角标', favorite: '收藏', multiVersion: '同号多版本', watched: '观看状态', personalRating: '个人评分', resolution: '实测分辨率', videoCodec: '视频编码', audioCodec: '音频编码', subtitleTrack: '内嵌字幕语言' }
 /** 角标维度取值的显示名;清晰度按原值大写 */
-export const badgeLabel = (v: string) => ({ subtitle: '中字', uncensored: '无码', cracked: '破解', leaked: '流出' } as Record<string, string>)[v] ?? v.toUpperCase()
+export const badgeLabel = (v: string) => ({ subtitle: '中字', uncensored: '无码', cracked: '破解', ltx: 'LTX', leaked: '流出' } as Record<string, string>)[v] ?? v.toUpperCase()
 
 export interface Query {
   text?: string
@@ -381,7 +390,7 @@ export interface Query {
   sort?: Sort
   reverse?: boolean
   minScore?: number
-  missing?: 'poster' | 'score' | 'year'
+  missing?: keyof typeof MISSING_LABEL
   offset?: number
   limit?: number
   /** 维度筛选,全部满足 */
@@ -401,6 +410,8 @@ export interface MovieCard {
   addedAt: number
   parts: number
   favorite: boolean
+  watched?: boolean
+  personalRating?: number | null
 }
 
 /** Decoded avatar bytes supplied by the backend; never a remote hotlink. */
@@ -408,7 +419,10 @@ export interface ActorImage { bytes: number[]; mime: 'image/png' }
 
 export interface Actor { name: string; gender: 'female' | 'male' | 'unknown'; /** ADR-0009 头像 URL */ thumb?: string | null }
 
+export interface PersonalRecord { watched: boolean; rating: number | null; note: string }
 export interface Metadata {
+  personal?: PersonalRecord
+  media_info?: Record<string, MediaInfo>
   hosted_actor_images?: Record<string, {file:string;url:string}>
   asset_stem?: string | null
   name_projection?: Record<string, { original: unknown; applied: unknown; fingerprint: string; warnings?:string[] }>
@@ -439,7 +453,17 @@ export interface Metadata {
   source_urls: Record<string, string>
 }
 
-export interface MovieFile { path: string; part: number | null; size: number }
+export interface MediaInfo {
+  size: number
+  modifiedMs: number | null
+  container: string
+  durationMs: number | null
+  bitRate: number | null
+  video: { codec: string; width: number; height: number; fps: number | null; bitDepth: number | null; hdr: string | null }[]
+  audio: { codec: string; channels: number | null; sampleRate: number | null; language: string | null }[]
+  subtitles: { codec: string; language: string | null }[]
+}
+export interface MovieFile { path: string; part: number | null; size: number; mediaInfo?: MediaInfo }
 
 export interface MovieDetail extends MovieCard {
   localActorNames?: string[]
@@ -462,6 +486,10 @@ export interface Facets {
   series: [string, number][]
   badges: [string, number][]
   favorites: number
+  resolutions?: [string, number][]
+  videoCodecs?: [string, number][]
+  audioCodecs?: [string, number][]
+  subtitleTracks?: [string, number][]
 }
 
 /** 文件夹体检结果(选目录时用来给提醒) */
@@ -510,7 +538,7 @@ export interface SourceCandidate { source: string; value: unknown; fetchedAt: nu
 export interface CropBox { x:number; y:number; width:number; height:number }
 export interface ArtworkOriginal { token:string; root:string; code:string; width:number; height:number; image:number[]; crop:CropBox|null; source:string|null }
 export interface ArtworkPreview { revision:RevisionPreview; image:number[] }
-export interface VersionPhase {subtitle:boolean;uncensored:boolean;cracked:boolean;leaked:boolean;definition:string|null}
+export interface VersionPhase {subtitle:boolean;uncensored:boolean;cracked:boolean;ltx:boolean;leaked:boolean;definition:string|null}
 export interface Artwork {original:string; digest:string; source_url:string|null; crop:CropBox|null; phase:VersionPhase}
 
 export interface AppendPreview {token:string;root:string;code:string;targetDir:string;ops:({MoveFile?:{from:string;to:string};CopyFile?:{from:string;to:string};HardlinkFile?:{from:string;to:string};SymlinkFile?:{from:string;to:string}})[];skipped:string[];conflicts:string[];newVersions?:string[]}
@@ -519,7 +547,7 @@ export interface AppendResult {journalId:string;completed:number;skipped:string[
 /** JavDB reason also reports authenticated / unauthenticated / authUnknown; ok alone means reachability. */
 export interface SourceCheck {sourceId:string;outcome:{status:string;reason:string;httpStatus:number|null};elapsedMs:number;checkedAt:number}
 
-export interface HealthIssue {kind:string;severity:string;dir:string;code:string|null;path:string;message:string;action:string}
+export interface HealthIssue {kind:string;related?:string;severity:string;dir:string;code:string|null;path:string;message:string;action:string}
 export interface HealthReport {root:string;scannedAt:number;scanned:number;cancelled:boolean;issues:HealthIssue[]}
 
 export interface RetentionPolicy {historyDays:number;logDays:number}
@@ -531,7 +559,7 @@ export interface CatalogInventory {movies:CatalogMovie[]; names:Record<string,Re
 export interface CatalogPreview {token:string; root:string; fingerprint:string; items:Omit<RevisionPreview,'token'>[]; warnings:string[]}
 export interface CatalogResult {jobId:number; items:{code:string;dir:string;journalId:string|null;error:string|null}[];cancelled:boolean;indexError:string|null}
 export interface LanguageBatchPreview { token:string; root:string; items:RevisionPreview[] }
-export interface BatchEditPreview { token:string; root:string; items:Pick<RevisionPreview,'code'|'changes'|'warnings'>[] }
+export interface BatchEditPreview { failures?:string[]; token:string; root:string; items:(Pick<RevisionPreview,'code'|'changes'|'warnings'> & {mediaInfo?:Record<string, MediaInfo>})[] }
 export interface ActorBatchItem {
   code: string
   local: number
@@ -566,7 +594,7 @@ export interface LibraryPruned {
 
 export type LibraryOverview = { movies: number; files: number; bytes: number; favorites: number; averageScore: number | null; missingPoster: number; missingYear: number; missingScore: number }
 
-export type BatchEdit = {kind:"favorite";favorite:boolean} | {kind:"tags";add:string[];remove:string[]}
+export type BatchEdit = {kind:'mediaInfo';exportNfo:boolean} | {kind:'watched';watched:boolean} | {kind:'refresh'; fields:string[]; replace:boolean; force:boolean} | {kind:"favorite";favorite:boolean} | {kind:"tags";add:string[];remove:string[]}
 export type BatchEditResult = LanguageBatchResult & {skipped:string[]}
 
 /** Dictionary suggestions require explicit acceptance before saving. */
@@ -580,11 +608,11 @@ export interface NasStatus {state:'disabled'|'invalid'|'unverified'|'verified';m
 export interface CacheSummary {reused:number;missing:number;invalidated:number;corrupt:number;unreadable:number;skippedMovies:number}
 export interface CacheUsage {sources:{files:number;bytes:number};images:{files:number;bytes:number}}
 
-export type CsvColumn = 'code' | 'title' | 'year' | 'actors' | 'score' | 'parts' | 'favorite' | 'tags' | 'paths'
+export type CsvColumn = 'code' | 'title' | 'year' | 'actors' | 'score' | 'parts' | 'favorite' | 'watched' | 'personalRating' | 'tags' | 'paths'
 export interface CsvOptions { columns: CsvColumn[]; codes?: string[] }
 export type {PackageExportApi, PackageManifest} from './package-export'
 export type RestoreRule = 'keep' | 'fill' | 'replace'
-export type RestoreRules = Partial<Record<'title'|'tags'|'actors'|'metadata'|'poster'|'fanart'|'favorite'|'avatars', RestoreRule>>
+export type RestoreRules = Partial<Record<'title'|'tags'|'actors'|'metadata'|'poster'|'fanart'|'favorite'|'personal'|'avatars', RestoreRule>>
 export interface RestoreRow { code:string; status:'ready'|'unchanged'|'unmatched'|'error'; destination:string|null; changes:RevisionPreview['changes']; files:string[]; warnings:string[] }
 export interface RestoreReview { token:string; root:string; items:RestoreRow[] }
 

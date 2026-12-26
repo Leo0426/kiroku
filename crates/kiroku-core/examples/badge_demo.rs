@@ -22,7 +22,7 @@ fn main() {
         corners: Corners { cracked: Some(Corner::TopRight), leaked: Some(Corner::TopRight), definition: Some(Corner::BottomRight), ..Default::default() },
         ..cfg
     };
-    for (name, file, cfg) in [("uc-4k", "SMPL-001-UC-4K.mp4", cfg), ("spread", "SMPL-001-UC-4K.mp4", spread), ("heyzo-leak", "HEYZO-1234-C-leak.mp4", cfg)] {
+    for (name, file, cfg) in [("ltx", "SMPL-001-LTX-C-4K.mp4", cfg), ("uc-4k", "SMPL-001-UC-4K.mp4", cfg), ("spread", "SMPL-001-UC-4K.mp4", spread), ("heyzo-leak", "HEYZO-1234-C-leak.mp4", cfg)] {
         let Some(stamp) = cfg.stamping(&Phase::of(&parse_code(file).unwrap()), Some(&dir)) else { continue };
         std::fs::write(out.join(format!("{name}-poster.jpg")), process_image(src.clone(), Some(Crop::PosterRight), Some(&stamp)).unwrap()).unwrap();
         std::fs::write(out.join(format!("{name}-fanart.jpg")), process_image(src.clone(), None, Some(&stamp)).unwrap()).unwrap();

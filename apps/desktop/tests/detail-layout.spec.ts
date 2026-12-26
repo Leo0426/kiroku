@@ -17,7 +17,8 @@ test('detail tools are compact and language export opens without losing its draf
   await expect(tools).toBeVisible()
   await expect(panel.getByLabel('NFO 导出语言')).not.toBeVisible()
   const buttons = tools.getByRole('button')
-  await expect(buttons).toHaveCount(8)
+  await expect(buttons).toHaveCount(9)
+  await expect(tools.getByRole('button', { name: /观看记录/ })).toBeVisible()
   const edit = await tools.getByRole('button', { name: '编辑元数据', exact: true }).boundingBox()
   const update = await tools.getByRole('button', { name: '更新与来源', exact: true }).boundingBox()
   expect(Math.abs(edit!.y - update!.y)).toBeLessThan(3)
@@ -54,7 +55,7 @@ test('tool buttons use equal columns and editor actions share an aligned row', a
   async function expectColumns(columns: number) {
     await expect.poll(async () => new Set((await toolBoxes()).map(box => box.x)).size).toBe(columns)
     const boxes = await toolBoxes()
-    expect(boxes).toHaveLength(8)
+    expect(boxes).toHaveLength(9)
     for (const [i, box] of boxes.entries()) {
       expect(box.width).toBeCloseTo(boxes[0].width, 0)
       expect(box.height).toBeCloseTo(boxes[0].height, 0)

@@ -253,7 +253,7 @@ async fn root_lost_during_image_preparation_is_not_recreated_by_final_save() {
     let peer = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut b = [0; 4096];
-        stream.read(&mut b).unwrap();
+        assert!(stream.read(&mut b).unwrap() > 0, "expected an HTTP request");
         fs::remove_dir(&removed).unwrap();
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad")

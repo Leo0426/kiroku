@@ -122,6 +122,7 @@ fn command_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send +
             commands::set_source_dirs,
             commands::scan_start,
             commands::set_item_code,
+            commands::import_edit,
             commands::scrape_start,
             commands::scrape_url_start,
             commands::translation_cache_clear,

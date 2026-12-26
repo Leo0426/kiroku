@@ -230,3 +230,56 @@ test('a scan with over 300 unrecognized files allows finding and correcting the 
   await page.getByText(/查看已识别文件/).click()
   await expect(page.getByRole('button', { name: '修改番号 FIX-304' })).toBeVisible()
 })
+
+test('LTX stays distinct from U in scan tags and default filenames', async ({ page }) => {
+  await overrideApi(page, `
+    const getSettings = api.getSettings;
+    api.getSettings = async () => ({ ...(await getSettings()), source_dirs: ['/mock/source'] });
+    const scan = api.scanStart;
+    api.scanStart = () => scan(['/mock/smpl901-2-ltx-c.mp4', '/mock/SMPL-901-2-UC.mp4']);
+  `)
+  await page.goto('/')
+  await page.getByRole('button', { name: '导入整理', exact: true }).click()
+  await page.getByRole('button', { name: '开始扫描', exact: true }).click()
+  await page.getByText(/查看已识别文件/).click()
+  const tags = page.locator('.tagcell')
+  await expect(tags.first()).toContainText('LTX')
+  await expect(tags.first()).not.toContainText('破解')
+  await expect(tags.last()).toContainText('破解')
+  await page.getByRole('button', { name: /查找影片信息/ }).click()
+  await page.getByRole('button', { name: '预览整理', exact: true }).click()
+  await expect(page.getByText(/SMPL-901-CD2-LTX-C\.mp4/).first()).toBeVisible()
+  await expect(page.getByText(/SMPL-901-CD2-UC\.mp4/).first()).toBeVisible()
+})
+
+test('manual entry rescues a missed result and can be corrected before planning', async ({ page }) => {
+  await overrideApi(page, `
+    const getSettings = api.getSettings;
+    api.getSettings = async () => ({ ...(await getSettings()), source_dirs: ['/mock/source'] });
+    const scan = api.scanStart;
+    api.scanStart = () => scan(['/mock/DRAFT-751.mp4']);
+  `)
+  await page.goto('/')
+  await page.getByRole('button', { name: '导入整理', exact: true }).click()
+  await page.getByRole('button', { name: '开始扫描', exact: true }).click()
+  await page.getByText('查询选项', { exact: true }).click()
+  await page.getByLabel('仅使用站点资料缓存').check()
+  await page.getByRole('button', { name: /查找影片信息/ }).click()
+  const preview = page.getByRole('button', { name: '预览整理', exact: true })
+  await expect(preview).toBeDisabled()
+  await page.getByRole('button', { name: '手动补录 DRAFT-751' }).click()
+  const draft = page.getByRole('dialog')
+  await expect(draft.getByRole('button', { name: '用于本次整理' })).toBeDisabled()
+  await draft.getByLabel('标题', { exact: true }).fill('离线示例')
+  await draft.getByLabel('演员', { exact: true }).fill('示例甲\n示例乙')
+  await draft.getByRole('button', { name: '用于本次整理' }).click()
+  await expect(preview).toBeEnabled()
+  await page.getByText(/查看已找到的影片/).click()
+  await page.getByRole('button', { name: '编辑资料 DRAFT-751' }).click()
+  await expect(draft.getByLabel('演员', { exact: true })).toHaveValue('示例甲\n示例乙')
+  await draft.getByLabel('标题', { exact: true }).fill('修订示例')
+  await draft.getByRole('button', { name: '用于本次整理' }).click()
+  await expect(page.getByText('修订示例')).toBeVisible()
+  await preview.click()
+  await expect(page.getByRole('checkbox', { name: '整理 DRAFT-751', exact: true })).toBeChecked()
+})

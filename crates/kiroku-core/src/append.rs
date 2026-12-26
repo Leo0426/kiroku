@@ -1,6 +1,6 @@
 //! Add files to an existing on-disk movie without replacing metadata or artwork.
 use crate::{
-    code::{parse_code, Code},
+    code::{parse_code, Code, Mosaic},
     journal::{Journal, JournalItem, JournalStatus},
     library::Library,
     metadata::Metadata,
@@ -372,7 +372,10 @@ fn preview_targets_named(root:&Path,code:&str,inputs:&[PathBuf],target_dir:Optio
                 let name = input.file_name().ok_or_else(|| error("文件名无效"))?;
                 let anchor = videos[0].file_stem().unwrap().to_string_lossy();
                 let re = regex::Regex::new(r"(?i)([- ](?:cd|disc|part) ?)(\d+)").unwrap();
-                if let Some(part) = c.part.filter(|_| re.is_match(&anchor)) {
+                // 只有相同版本才能沿用旧分片主体名，否则会把旧版本标记带给新文件。
+                let same_version = parse_code(&videos[0].to_string_lossy())
+                    .is_some_and(|previous| version_label(&previous) == version_label(&c));
+                if let Some(part) = c.part.filter(|_| same_version && re.is_match(&anchor)) {
                     let stem = re.replace(&anchor, |cap: &regex::Captures| {
                         format!("{}{part}", &cap[1])
                     });
@@ -586,15 +589,16 @@ pub(crate) fn check_cancel(cancel: &CancellationToken) -> io::Result<()> {
     }
 }
 
-/// 版本标签:清晰度、中字、破解/流出;内容类型推出的有码/无码不算(ADR-0008)。
+/// 版本标签:清晰度、中字、破解/LTX/流出;内容类型推出的有码/无码不算(ADR-0008)。
 fn version_label(c: &Code) -> String {
     let mut parts: Vec<&str> = c.definition.as_deref().into_iter().collect();
     if c.subtitled {
         parts.push("中字");
     }
     match c.mosaic {
-        Some(crate::code::Mosaic::Cracked) => parts.push("破解"),
-        Some(crate::code::Mosaic::Leaked) => parts.push("流出"),
+        Some(Mosaic::Ltx) => parts.push("LTX"),
+        Some(Mosaic::Cracked) => parts.push("破解"),
+        Some(Mosaic::Leaked) => parts.push("流出"),
         _ => {}
     }
     parts.join(" ")

@@ -1,4 +1,5 @@
-//! Pure batch edit semantics; persistence is handled by revision previews.
+//! Batch candidates are resolved without writing to the library. The revision
+//! preview still owns the disk snapshot and all subsequent writes.
 use crate::Metadata;
 use serde::Deserialize;
 use std::io;
@@ -6,6 +7,9 @@ use std::io;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum BatchEdit {
+    Refresh(Refresh),
+    MediaInfo { #[serde(rename = "exportNfo", default)] export_nfo: bool },
+    Watched { watched: bool },
     Favorite {
         favorite: bool,
     },
@@ -18,6 +22,9 @@ impl BatchEdit {
     pub fn apply_to(&self, before: &Metadata) -> io::Result<Metadata> {
         let mut after = before.clone();
         match self {
+            Self::MediaInfo { .. } => return Err(io::Error::other("分析需要读取影片目录")),
+            Self::Refresh(_) => return Err(io::Error::other("补刮需要先查询资料来源")),
+            Self::Watched { watched } => after.personal.watched = *watched,
             Self::Favorite { favorite } => after.favorite = *favorite,
             Self::Tags { add, remove } => {
                 let clean = |values: &[String]| -> io::Result<Vec<String>> {
@@ -31,7 +38,9 @@ impl BatchEdit {
                             || value.len() > 200
                             || value.chars().any(char::is_control)
                         {
-                            return Err(io::Error::other("标签不能为空、超过 200 字节或含控制字符"));
+                            return Err(io::Error::other(
+                                "标签不能为空、超过 200 字节或含控制字符",
+                            ));
                         }
                         if !out.iter().any(|s| s == value) {
                             out.push(value.to_owned())
@@ -59,6 +68,62 @@ impl BatchEdit {
                     after.name_projection.remove("tags");
                 }
             }
+        }
+        Ok(after)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Refresh {
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub replace: bool,
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl Refresh {
+    pub fn validate(&self) -> Result<(), String> {
+        let allowed = crate::revision::EDITABLE_FIELDS;
+        if self.fields.is_empty()
+            || self.fields.len() > allowed.len()
+            || self.fields.iter().any(|f| !allowed.contains(&f.as_str()))
+        {
+            return Err("请选择有效的补刮字段".into());
+        }
+        Ok(())
+    }
+
+    /// Skip lookup (including translation) entirely for ineligible films.
+    pub async fn resolve(
+        &self,
+        scraper: &crate::pipeline::Scraper,
+        before: &Metadata,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Metadata, String> {
+        self.validate()?;
+        if cancel.is_cancelled() {
+            return Err("已取消".into());
+        }
+        let values = serde_json::to_value(&before.fields).map_err(|e| e.to_string())?;
+        let fields: Vec<_> = self
+            .fields
+            .iter()
+            .filter(|f| !before.locked_fields.contains(*f))
+            .filter(|f| self.replace || !crate::refresh::nonempty(&values[*f]))
+            .cloned()
+            .collect();
+        if fields.is_empty() {
+            return Ok(before.clone());
+        }
+        let code = crate::code::parse_code(&before.code).ok_or("无法识别番号类型")?;
+        let after = scraper
+            .refresh_item(&code, before, &fields, self.replace, self.force, cancel)
+            .await?;
+        let next = serde_json::to_value(&after.fields).map_err(|e| e.to_string())?;
+        // A new source snapshot alone is not a user-visible metadata edit.
+        if fields.iter().all(|f| values[f] == next[f]) {
+            return Ok(before.clone());
         }
         Ok(after)
     }

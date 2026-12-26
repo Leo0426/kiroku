@@ -3,7 +3,8 @@
 //! - 占位符 `{code}`/`{number}` `{title}` `{actor}`(首个女优) `{year}` `{studio}` `{publisher}` `{series}` `{content_type}`;
 //!   取不到值时,可选组之外用兜底(Unknown / 0000 / 空)。
 //! - 可空占位符(文件相位,取自扫描结果):`{cd?}` 分集号、`{sub?}` 中字为 `C`、`{mosaic?}` 为
-//!   censored/uncensored/cracked/leaked、`{def?}` 清晰度(4K、1080p…)。没有就是空串,不用兜底。
+//!   censored/uncensored/cracked/ltx/leaked、`{def?}` 清晰度(4K、1080p…)。没有就是空串,不用兜底。
+//! - `{version?}` 按默认规则合并版本和字幕标记，例如 U、UC、LTX、LTX-C。
 //! - 值映射 `{name|原值=输出,另一值=输出}`:按规范值改写,`{mosaic?|=未知}` 可给空值指定输出。
 //! - 可选组 `[...]`:组内有普通占位符取不到值,或组内的可空占位符(映射后)全为空,整组省略;
 //!   `[[...]]` 同样省略,保留时外面包一层方括号(`{code}[[{def?}]]` → `ABC-123[4K]`)。
@@ -16,29 +17,52 @@ use crate::{
     organize::sanitize,
 };
 
-/// 默认文件名模板:保留分集与中字/破解/流出标记,且能被番号解析认回来(`-UC` `-U` `-C` `-LEAK` `-LEAKC`)。
-pub const DEFAULT_FILE_TEMPLATE: &str = "{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]";
+/// 默认文件名模板：保留分片与可重新识别的版本、字幕标记。
+pub const DEFAULT_FILE_TEMPLATE: &str = "{code}[-CD{cd?}][-{version?}]";
 
 /// 「Plex 友好命名」使用的文件名模板:标题进文件名,分集写成 Plex 能合并的 ` - cdN`。
-pub const PLEX_FILE_TEMPLATE: &str = "{code}[-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}][ {title}][ - cd{cd?}]";
+pub const PLEX_FILE_TEMPLATE: &str = "{code}[-{version?}][ {title}][ - cd{cd?}]";
 
 /// 文件名里的标题最多保留这么多字符。
 const FILE_TITLE_MAX: usize = 60;
 
 const REQUIRED: [&str; 22] = ["code", "number", "title", "actor", "year", "studio", "publisher", "series", "content_type", "ext", "prefix", "suffix", "actors", "actress", "actresses", "release", "original_title", "directors", "runtime", "score", "raw_name", "raw_dir"];
-const OPTIONAL: [&str; 4] = ["cd", "sub", "mosaic", "def"];
+const OPTIONAL: [&str; 8] = ["cd", "sub", "mosaic", "version", "def", "resolution", "vcodec", "acodec"];
+
+pub(crate) fn uses_streams(template: &str) -> bool {
+    ["{resolution?", "{vcodec?", "{acodec?"].iter().any(|key| template.contains(key))
+}
+
+#[derive(Default)]
+pub struct StreamNames {
+    pub resolution: String,
+    pub vcodec: String,
+    pub acodec: String,
+}
+
+impl From<&crate::media_info::MediaInfo> for StreamNames {
+    fn from(info: &crate::media_info::MediaInfo) -> Self {
+        let video = info.video.first();
+        Self {
+            resolution: video.map(|v| format!("{}x{}", v.width, v.height)).unwrap_or_default(),
+            vcodec: video.map(|v| sanitize(&v.codec)).unwrap_or_default(),
+            acodec: info.audio.first().map(|a| sanitize(&a.codec)).unwrap_or_default(),
+        }
+    }
+}
 
 /// 取值上下文。`code` 为当前文件的番号与相位(没有时可空占位符都为空)。
 pub struct Ctx<'a> {
     pub meta: &'a Metadata,
     pub code: Option<&'a Code>,
     pub source: Option<&'a Path>,
+    pub streams: StreamNames,
 }
 
 impl<'a> Ctx<'a> {
-    pub fn with_source(meta: &'a Metadata, code: Option<&'a Code>, source: &'a Path) -> Self { Self { meta, code, source: Some(source) } }
+    pub fn with_source(meta: &'a Metadata, code: Option<&'a Code>, source: &'a Path) -> Self { Self { meta, code, source: Some(source), streams: Default::default() } }
     pub fn new(meta: &'a Metadata, code: Option<&'a Code>) -> Self {
-        Self { meta, code, source: None }
+        Self { meta, code, source: None, streams: Default::default() }
     }
 }
 
@@ -67,6 +91,7 @@ fn mosaic_name(m: Mosaic) -> &'static str {
         Mosaic::Censored => "censored",
         Mosaic::Uncensored => "uncensored",
         Mosaic::Cracked => "cracked",
+        Mosaic::Ltx => "ltx",
         Mosaic::Leaked => "leaked",
     }
 }
@@ -105,8 +130,21 @@ fn optional(name: &str, ctx: &Ctx) -> String {
     match name {
         "cd" => c.part.map(|p| p.to_string()),
         "sub" => c.subtitled.then(|| "C".to_string()),
+        "version" => Some(match (c.mosaic, c.subtitled) {
+            (Some(Mosaic::Ltx), true) => "LTX-C",
+            (Some(Mosaic::Ltx), false) => "LTX",
+            (Some(Mosaic::Cracked), true) => "UC",
+            (Some(Mosaic::Cracked), false) => "U",
+            (Some(Mosaic::Leaked), true) => "LEAKC",
+            (Some(Mosaic::Leaked), false) => "LEAK",
+            (_, true) => "C",
+            (_, false) => "",
+        }.into()),
         "mosaic" => c.mosaic.map(|m| mosaic_name(m).to_string()),
         "def" => c.definition.clone(),
+        "resolution" => Some(ctx.streams.resolution.clone()),
+        "vcodec" => Some(ctx.streams.vcodec.clone()),
+        "acodec" => Some(ctx.streams.acodec.clone()),
         _ => None,
     }
     .unwrap_or_default()
@@ -258,9 +296,10 @@ mod tests {
             ("smpl001-uc.mp4", "SMPL-001-UC"),
             ("SMPL-001-U-CD2.mp4", "SMPL-001-CD2-U"),
             ("SMPL-001-UMR.mp4", "SMPL-001-U"),
-            ("SMPL-001-LTX.mp4", "SMPL-001-U"),
-            ("SMPL-001-LTX-C.mp4", "SMPL-001-UC"),
-            ("SMPL-001-2-LTX.mp4", "SMPL-001-CD2-U"),
+            ("SMPL-001-LTX.mp4", "SMPL-001-LTX"),
+            ("SMPL-001-LTX-C.mp4", "SMPL-001-LTX-C"),
+            ("SMPL-001-2-LTX.mp4", "SMPL-001-CD2-LTX"),
+            ("SMPL-001-2-LTX-CH-4K.mp4", "SMPL-001-CD2-LTX-C"),
             ("SMPL-001 流出.mp4", "SMPL-001-LEAK"),
             ("SMPL-001-C 流出.mp4", "SMPL-001-LEAKC"),
             ("HEYZO-1234-C.mp4", "SMPL-001-C"), // 无码类型不标(meta 的番号固定为 SMPL-001)
@@ -286,6 +325,8 @@ mod tests {
 
     #[test]
     fn plex_template_and_title_limit() {
+        assert_eq!(file(PLEX_FILE_TEMPLATE, "SMPL-001-LTX-C-CD2.mp4"), "SMPL-001-LTX-C T x y - cd2");
+        assert_eq!(file("{code}[-{mosaic?|ltx=LT}]", "SMPL-001-LTX.mp4"), "SMPL-001-LT");
         assert_eq!(file(PLEX_FILE_TEMPLATE, "SMPL-001-UC-CD2.mp4"), "SMPL-001-UC T x y - cd2");
         let mut m = meta();
         m.fields.title = Some("长".repeat(100));
@@ -342,6 +383,7 @@ fn validate_template_inner(tpl:&str,file:bool,legacy:bool)->Result<(),String>{
       '{' => {let mut token=String::new();let mut closed=false;for c in chars.by_ref(){if c=='}'{closed=true;break;} if c=='{'{return Err("占位符括号未配对".into());}token.push(c);}if !closed{return Err("占位符括号未配对".into());}
        let (head,map)=token.split_once('|').map_or((token.as_str(),None),|(h,m)|(h,Some(m)));
        if !legacy && !REQUIRED.contains(&head) && !head.strip_suffix('?').is_some_and(|h|OPTIONAL.contains(&h)) {return Err(format!("未知占位符: {{{head}}}"));}
+       if !file && matches!(head, "resolution?" | "vcodec?" | "acodec?") { return Err("实测参数只适用于文件名，以便同号文件保存在同一目录".into()); }
        if file && head=="ext" {return Err("文件名模板不含扩展名，请移除 {ext}，整理时会自动附加".into());}
        if matches!(head,"code"|"number") {code=true;}
        if let Some(map)=map {if map.split(',').any(|p|!p.contains('=')){return Err("映射格式应为 原值=输出".into());}}

@@ -309,6 +309,7 @@ pub async fn scan_start(app: AppHandle, state: State<'_, AppState>, dirs: Vec<St
     {
         let mut session = state.session();
         session.roots = dirs.iter().map(PathBuf::from).collect();
+        session.import_edit = None;
         session.scan.clear(); session.metas.clear(); session.plans.clear(); session.plan_settings = None;
     }
 
@@ -383,6 +384,7 @@ pub async fn set_item_code(app: AppHandle, state: State<'_, AppState>, item_id: 
     let _guard = JobGuard { app, id };
     let mut scan = state.session().scan.clone();
     let item = scan.get_mut(item_id as usize).ok_or("找不到该文件")?;
+    let old_code = item.code.as_ref().map(|code| code.id.clone());
     pipeline::override_code(item, &code)?;
     let updated = item.clone();
     let inspection_cancel = cancel.clone();
@@ -392,11 +394,94 @@ pub async fn set_item_code(app: AppHandle, state: State<'_, AppState>, item_id: 
     }).await.map_err(|error| error.to_string())?;
     if cancel.is_cancelled() { return Err("已取消核对本地资料".into()); }
     let mut sess = state.session();
+    let mut ready = ready;
+    let mut local_imports = local_imports;
+    // Correcting one number must not discard unrelated drafts or online results.
+    let new_code = updated.code.as_ref().map(|code| &code.id);
+    let by_code: std::collections::HashMap<_, _> = local_imports.iter().enumerate()
+        .map(|(i, entry)| (entry.code.clone(), i)).collect();
+    for (key, meta) in &sess.metas {
+        if old_code.as_ref() != new_code && (Some(key) == old_code.as_ref() || Some(key) == new_code) {
+            continue;
+        }
+        if let Some(&i) = by_code.get(key) {
+            let entry = &mut local_imports[i];
+            entry.reusable = true;
+            entry.preview = pipeline::Preview::of(meta);
+        } else {
+            local_imports.push(pipeline::LocalImportEntry { code: key.clone(), reusable: true, preview: pipeline::Preview::of(meta) });
+        }
+        ready.insert(key.clone(), meta.clone());
+    }
+    sess.import_edit = None;
     sess.scan = scan;
     sess.metas = ready;
     sess.plans.clear();
     sess.plan_settings = None;
+    sess.plan_token = None;
     Ok(ScanCodeUpdate { item: updated, local_imports })
+}
+
+#[derive(Serialize)]
+pub struct ImportDraft {
+    token: u64,
+    values: serde_json::Value,
+    preview: pipeline::Preview,
+}
+
+/// No files are written here. Keep the full baseline (including local assets) in
+/// the session and send only editable fields across the bridge.
+#[tauri::command]
+pub async fn import_edit(
+    app: AppHandle, state: State<'_, AppState>, code: String,
+    token: Option<u64>, patch: Option<serde_json::Value>,
+) -> CmdResult<ImportDraft> {
+    let (id, cancel) = state.begin_job("import-edit")?;
+    let _guard = JobGuard { app, id };
+    let meta = if let Some(patch) = patch {
+        let mut sess = state.session();
+        let (_, before) = sess.import_edit.as_ref()
+            .filter(|(key, meta)| Some(*key) == token && meta.code == code)
+            .ok_or("导入资料已变化，请重新打开编辑器")?;
+        let after = pipeline::edit_import(before, patch).map_err(|e| e.to_string())?;
+        sess.metas.insert(code.clone(), after.clone());
+        sess.import_edit = None;
+        sess.plans.clear();
+        sess.plan_settings = None;
+        sess.plan_token = None;
+        after
+    } else {
+        let root = state.library_root();
+        let (items, previous) = {
+            let mut sess = state.session();
+            sess.import_edit = None;
+            let dirs: std::collections::HashSet<_> = sess.scan.iter()
+                .filter(|it| it.code.as_ref().is_some_and(|c| c.id == code))
+                .filter_map(|it| it.path.parent())
+                .collect();
+            let items: Vec<_> = sess.scan.iter()
+                .filter(|it| it.path.parent().is_some_and(|dir| dirs.contains(dir)))
+                .cloned()
+                .collect();
+            (items, sess.metas.get(&code).cloned())
+        };
+        let meta = tauri::async_runtime::spawn_blocking(move || -> CmdResult<_> {
+            let meta = pipeline::import_baseline(&items, &code, previous.as_ref(), &cancel).map_err(|e| e.to_string())?;
+            if let Some(root) = root.filter(|r| r.is_dir()) {
+                if !kiroku_core::append::targets_cancellable(&root, &code, &cancel).map_err(|e| e.to_string())?.is_empty() {
+                    return Err("媒体库已有同号影片，追加文件会沿用库内资料。请到影片详情编辑。".into());
+                }
+            }
+            Ok(meta)
+        }).await.map_err(|e| e.to_string())??;
+        state.session().import_edit = Some((id, meta.clone()));
+        meta
+    };
+    let mut values = serde_json::to_value(&meta.fields).map_err(|e| e.to_string())?;
+    if let Some(fields) = values.as_object_mut() {
+        fields.retain(|key, _| kiroku_core::revision::EDITABLE_FIELDS.contains(&key.as_str()));
+    }
+    Ok(ImportDraft { token: id, values, preview: pipeline::Preview::of(&meta) })
 }
 
 #[derive(Serialize, Clone)]
@@ -429,6 +514,7 @@ pub async fn scrape_start(app: AppHandle, state: State<'_, AppState>, item_ids: 
     let refresh = refresh.unwrap_or(false);
     let (id, cancel) = state.begin_job("scrape")?;
     let guard=JobGuard{app:app.clone(),id};
+    state.session().import_edit = None;
     let mut previous = state.session().metas.clone();
     if let Some(root) = state.library_root().filter(|_| !refresh) {
         let ids: Vec<_> = codes.iter().cloned().collect();
@@ -539,7 +625,8 @@ pub async fn scrape_url_start(app: AppHandle, state: State<'_, AppState>, item_i
     let code = code.clone();
     let (id, cancel) = state.begin_job("scrape")?;
     let guard = JobGuard { app: app.clone(), id };
-    let previous = state.session().metas.get(&code.id).filter(|meta| meta.import_local.is_some()).cloned();
+    state.session().import_edit = None;
+    let previous = state.session().metas.get(&code.id).filter(|meta| meta.import_local.is_some() || !meta.locked_fields.is_empty()).cloned();
     let scraper = scraper(state.settings())?;
     tauri::async_runtime::spawn(async move {
         let guard = guard;
@@ -2682,7 +2769,9 @@ pub fn template_preview(directory: String, file: String) -> TemplatePreview {
     if let Err(error)=kiroku_core::template::validate_template(&directory,false).and_then(|_|kiroku_core::template::validate_template(&file,true)){return TemplatePreview{directory:String::new(),file:String::new(),warnings:vec![],error:Some(error)};}
     let mut m=kiroku_core::Metadata::default();m.code="SMPL-001".into();m.fields.title=Some("示例标题".into());m.fields.original_title=Some("サンプル".into());m.fields.release_date=Some("2024-01-02".into());m.fields.runtime_min=Some(120);m.fields.actors=vec![kiroku_core::metadata::Actor::new("示例演员",kiroku_core::metadata::Gender::Female)];
     let code=kiroku_core::code::parse_code("SMPL-001-CD2-C.mp4").unwrap();let source=Path::new("/待整理/示例文件夹/SMPL-001-CD2-C.mp4");
-    match kiroku_core::template::preview_paths(&directory,&file,&kiroku_core::template::Ctx::with_source(&m,Some(&code),source)) {Ok((directory,file,warnings))=>TemplatePreview{directory,file:format!("{file}.mp4"),warnings,error:None},Err(error)=>TemplatePreview{directory:String::new(),file:String::new(),warnings:vec![],error:Some(error)}}
+    let mut ctx=kiroku_core::template::Ctx::with_source(&m,Some(&code),source);
+    ctx.streams=kiroku_core::template::StreamNames { resolution:"1920x1080".into(), vcodec:"AVC".into(), acodec:"AAC".into() };
+    match kiroku_core::template::preview_paths(&directory,&file,&ctx) {Ok((directory,file,warnings))=>TemplatePreview{directory,file:format!("{file}.mp4"),warnings,error:None},Err(error)=>TemplatePreview{directory:String::new(),file:String::new(),warnings:vec![],error:Some(error)}}
 }
 
 #[derive(Serialize)]

@@ -1,5 +1,12 @@
 // 浏览器预览用的假数据:确定性生成,海报是内联 SVG(渐变 + 番号),不依赖任何图片文件。
 
+export interface MockVideo {
+  name: string
+  part: number | null
+  size: number
+  badges: string[]
+}
+
 export interface MockMovie {
   code: string
   title: string
@@ -17,6 +24,8 @@ export interface MockMovie {
   contentType: string
   addedAt: number
   parts: number
+  videos?: MockVideo[]
+  hasStreamDetails: boolean
   missingPoster?: boolean
   favorite?: boolean
   missingFanart?: boolean
@@ -73,6 +82,7 @@ export function genMovie(i: number): MockMovie {
     contentType: 'censored',
     addedAt: 1_700_000_000 + i * 3600,
     parts: r() > 0.92 ? 2 : 1,
+    hasStreamDetails: false,
     hue: Math.floor(r() * 360),
   }
 }

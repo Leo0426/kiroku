@@ -56,7 +56,7 @@ async fn images_survive_new_http_client_and_corrupt_or_invalid_images_are_retrie
  use std::io::{Read,Write};
  let temp=tempfile::tempdir().unwrap();let mut png=std::io::Cursor::new(Vec::new());image::DynamicImage::new_rgb8(3,3).write_to(&mut png,image::ImageFormat::Png).unwrap();let image=png.into_inner();
  let listener=std::net::TcpListener::bind("127.0.0.1:0").unwrap();let url=format!("http://{}/image",listener.local_addr().unwrap());
- let bytes=image.clone();let server=std::thread::spawn(move||{for body in [b"<html>blocked</html>".to_vec(),bytes.clone(),bytes]{let(mut stream,_)=listener.accept().unwrap();stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();let mut req=[0;4096];stream.read(&mut req).unwrap();write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();stream.write_all(&body).unwrap();}});
+ let bytes=image.clone();let server=std::thread::spawn(move||{for body in [b"<html>blocked</html>".to_vec(),bytes.clone(),bytes]{let(mut stream,_)=listener.accept().unwrap();stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();let mut req=[0;4096];assert!(stream.read(&mut req).unwrap() > 0, "expected an HTTP request");write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();stream.write_all(&body).unwrap();}});
  let http=||Http::new(Duration::ZERO,None).unwrap().with_retry(kiroku_core::net::Retry{attempts:1,unit:Duration::ZERO}).with_image_cache(temp.path().into(),"test".into());
  assert!(http().get_image(&url).await.unwrap().1.starts_with(b"<html>"));
  assert_eq!(http().get_image(&url).await.unwrap().1,image);

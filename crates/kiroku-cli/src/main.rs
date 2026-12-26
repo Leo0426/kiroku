@@ -13,7 +13,7 @@ use walkdir::WalkDir;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "kiroku <command>\n\n  nfo-export <影片目录> [更多目录] --root <库目录> --language current|zh-Hans|original [--apply]   原位预览并导出 NFO，可用日志撤销\n  catalog names <preview|apply> <库目录> <影片目录...>  应用名称规则（明确选择影片）\n  maintenance <库目录> [--history-days 90] [--log-days 90] [--apply]   预览安全清理\n  health <库目录>   只读媒体库检查（JSON）\n  sources-check [source-id]   检测当前启用来源\n  append <code> <path> --root <库目录> [--target <影片目录>] [--video <字幕目标视频>] [--mode move|copy|hardlink|symlink] [--apply]   安全追加，默认预览\n  parse <path>           扫描目录/文件，输出番号、内容类型、分集、字幕、马赛克、清晰度 (JSON lines)\n  poc <javdb|dmm|url> [n] [reqwest|wreq]   反爬 PoC(wreq 需 --features wreq)，代理用环境变量 KIROKU_PROXY\n  scrape <dir> --out <库目录> [--tpl <模板>] [--create-library] [--mode move|copy|hardlink|symlink] [--keep-versions] [--cached-only | --refresh] [--apply]   优先复用本地资料；--refresh 优先联网；默认 dry-run,--apply 才落盘;--keep-versions 把同分片的不同内容作为新版本并存\n  scrape-url <文件名或番号> <详情页URL> [--config <设置>]   用指定站点详情页刮削一部影片，只输出预览（JSON）
+        "kiroku <command>\n\n  probe <视频文件>         只读分析实际分辨率、编码和音轨，输出 JSON\n  nfo-export <影片目录> [更多目录] --root <库目录> --language current|zh-Hans|original [--apply]   原位预览并导出 NFO，可用日志撤销\n  catalog names <preview|apply> <库目录> <影片目录...>  应用名称规则（明确选择影片）\n  maintenance <库目录> [--history-days 90] [--log-days 90] [--apply]   预览安全清理\n  health <库目录> [--duplicates]   只读媒体库检查（JSON）\n  sources-check [source-id]   检测当前启用来源\n  append <code> <path> --root <库目录> [--target <影片目录>] [--video <字幕目标视频>] [--mode move|copy|hardlink|symlink] [--apply]   安全追加，默认预览\n  parse <path>           扫描目录/文件，输出番号、内容类型、分集、字幕、马赛克、清晰度 (JSON lines)\n  poc <javdb|dmm|url> [n] [reqwest|wreq]   反爬 PoC(wreq 需 --features wreq)，代理用环境变量 KIROKU_PROXY\n  scrape <dir> --out <库目录> [--tpl <模板>] [--create-library] [--mode move|copy|hardlink|symlink] [--keep-versions] [--cached-only | --refresh] [--apply]   优先复用本地资料；--refresh 优先联网；默认 dry-run,--apply 才落盘;--keep-versions 把同分片的不同内容作为新版本并存\n  scrape-url <文件名或番号> <详情页URL> [--config <设置>]   用指定站点详情页刮削一部影片，只输出预览（JSON）
   rollback <journal.json>  按操作日志回滚一次整理
   index <库目录> [关键词]   从磁盘重建媒体库索引并列出前 10 部(调试用)
   template <tpl>         用示例元数据预览命名模板"
@@ -27,11 +27,36 @@ async fn main() -> ExitCode {
     let config=flag(&args,"--config").map(PathBuf::from).unwrap_or_else(Settings::default_path);
     if let Err(e)=kiroku_core::nas_ops::configure_file(&config){eprintln!("NAS 配置加载失败：{e}");return ExitCode::FAILURE;}
     match args.first().map(String::as_str) {
+        Some("probe") if args.len() == 2 => {
+            let path = PathBuf::from(&args[1]);
+            let cancel = cli_cancel();
+            match tokio::task::spawn_blocking(move || kiroku_core::media_info::probe(&path, &cancel)).await {
+                Ok(Ok(info)) => { println!("{}", serde_json::to_string_pretty(&info).unwrap()); ExitCode::SUCCESS },
+                Ok(Err(e)) => { eprintln!("{e}"); ExitCode::FAILURE },
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE },
+            }
+        }
         Some("catalog") if args.get(1).map(String::as_str)==Some("names") && args.len()>=4 => catalog_names(&args[2..]),
 
         Some("nfo-export") if args.len()>=2 => export_nfo(&args[1..]),
         Some("maintenance") if args.len()>=2 => maintain(&args[1..]),
-        Some("health") if args.len()>=2 => match kiroku_core::health::scan(std::path::Path::new(&args[1]),&cli_cancel(),&|_|{}){Ok(r)=>{println!("{}",serde_json::to_string_pretty(&r).unwrap());if r.issues.iter().any(|i|i.severity=="error"){ExitCode::FAILURE}else{ExitCode::SUCCESS}},Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}},
+        Some("health") if args.len() >= 2 => {
+            let root = std::path::Path::new(&args[1]);
+            let cancel = cli_cancel();
+            let report = if args[2..].iter().any(|arg| arg == "--duplicates") {
+                kiroku_core::health::scan_with_duplicates(root, &cancel, &|_|{}, &|_,_|{})
+            } else {
+                kiroku_core::health::scan(root, &cancel, &|_|{})
+            };
+            match report {
+                Ok(r) => {
+                    println!("{}", serde_json::to_string_pretty(&r).unwrap());
+                    if r.cancelled || r.issues.iter().any(|i| i.severity == "error") { ExitCode::FAILURE }
+                    else { ExitCode::SUCCESS }
+                }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            }
+        }
         Some("sources-check") => {let settings=Settings::load(&Settings::default_path()).unwrap_or_default();let ids=args.get(1).map(|id|vec![id.clone()]);let token=cli_cancel();let checks=kiroku_core::connectivity::check(&settings,ids.as_deref(),&token).await;println!("{}",serde_json::to_string_pretty(&checks).unwrap());if checks.iter().any(|c|c.outcome.status=="failed"){ExitCode::FAILURE}else{ExitCode::SUCCESS}},
         Some("append") if args.len() >= 3 => append_files(&args[1..]),
         Some("links") if args.len() >= 2 => revalidate_links(&args[1..]),

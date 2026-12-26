@@ -248,7 +248,8 @@ test('retired preview lookups cannot replace a newer image or leak between libra
     api.cachedPoster=(code,v)=>new Promise(resolve=>window.lookups.push({v,resolve}));
   `)
   await page.goto('/')
-  await expect.poll(() => page.evaluate(() => (window as any).lookups.length)).toBe(1)
+  // The API mock is registered after the entry module's asynchronous import.
+  await expect.poll(() => page.evaluate(() => (window as any).lookups?.length)).toBe(1)
   await page.evaluate(async () => {
     const {app}=await import('/src/lib/state.svelte.ts')
     ;(window as any).rev='new'

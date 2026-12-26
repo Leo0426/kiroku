@@ -844,7 +844,7 @@ fn manual_version_marks_rebuild_from_original_and_undo_atomically() {
     let side = fs::read(root.join("kiroku.json")).unwrap();
     let poster = fs::read(root.join("poster.jpg")).unwrap();
     let nfo = fs::read(root.join("movie.nfo")).unwrap();
-    let phase = Phase {cracked:true,subtitle:true,definition:Some("1080p".into()),..Default::default()};
+    let phase = Phase {cracked:true,ltx:true,subtitle:true,definition:Some("1080p".into()),..Default::default()};
     let patch = serde_json::json!({"artwork_phase":phase,"tags":["sample"]});
     let mut settings = Settings::default();
     settings.badges.enabled = true;
@@ -863,6 +863,7 @@ fn manual_version_marks_rebuild_from_original_and_undo_atomically() {
     assert_eq!(saved.fields.tags,vec!["sample"]);
     let nfo_after = fs::read_to_string(root.join("movie.nfo")).unwrap();
     assert!(nfo_after.contains("<tag>版本：破解</tag>"));
+    assert!(nfo_after.contains("<tag>版本：LTX</tag>"));
     assert!(nfo_after.contains("<genre>版本：中文字幕</genre>"));
     assert!(nfo_after.contains("<tag>版本：1080p</tag>"));
     let restored_from_nfo = kiroku_core::nfo_read::parse_nfo(&nfo_after, &m.code).unwrap();

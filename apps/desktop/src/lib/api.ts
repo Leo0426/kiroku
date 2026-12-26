@@ -25,7 +25,7 @@ import type {
   PlexTest, MediaServerCfg, ServerTest,
   Query,
   RollbackResult,
-  ScanCodeUpdate,
+  ScanCodeUpdate, ImportDraft,
   Settings,
   TrashResult, LibraryPruned,
 } from './types'
@@ -45,7 +45,7 @@ export interface Api extends PackageExportApi {
   catalogApply(token:string,requestId?:string):Promise<CatalogResult>
   maintenancePreview(includeRecent?:boolean,requestId?:string):Promise<MaintenancePreview>
   maintenanceApply(token:string,selected:string[],requestId?:string):Promise<MaintenanceResult>
-  libraryHealth(requestId?:string):Promise<HealthReport>
+  libraryHealth(requestId?:string,duplicates?:boolean):Promise<HealthReport>
   revealLibraryPath(path:string):Promise<void>
   sourcesCheck(ids?:string[], draft?:Settings, requestId?:string):Promise<SourceCheck[]>
   pickMediaFiles(purpose?: MediaPickerPurpose): Promise<string[]>
@@ -90,6 +90,7 @@ export interface Api extends PackageExportApi {
   setSourceDirs(dirs: string[]): Promise<Settings>
   scanStart(dirs: string[], rememberSources?: boolean): Promise<number>
   /** 手动指定/修正某个文件的番号;无法识别会抛错 */
+  importEdit(code: string, token?: number, patch?: Record<string, unknown>): Promise<ImportDraft>
   setItemCode(itemId: number, code: string): Promise<ScanCodeUpdate>
   scrapeStart(itemIds: number[], cachedSourcesOnly?:boolean, refresh?: boolean): Promise<number>
   /** 预览冲突包含视频、字幕和全部辅助产物的具体路径。 */
@@ -158,7 +159,7 @@ async function tauriApi(): Promise<Api> {
     catalogApply:(token,requestId)=>invoke('catalog_apply',{token,requestId}),
     maintenancePreview:(includeRecent=false,requestId)=>invoke('maintenance_preview',{includeRecent,requestId}),
     maintenanceApply:(token,selected,requestId)=>invoke('maintenance_apply',{token,selected,requestId}),
-    libraryHealth:(requestId)=>invoke('library_health',{requestId}),
+    libraryHealth:(requestId,duplicates)=>invoke('library_health',{requestId,duplicates}),
     revealLibraryPath:(path)=>invoke('reveal_library_path',{path}),
     sourcesCheck:(ids,draft,requestId)=>invoke('sources_check',{ids,draft,requestId}),
     pickMediaFiles: (purpose = 'append') => invoke('pick_media_files', { purpose }),
@@ -188,6 +189,7 @@ async function tauriApi(): Promise<Api> {
     pendingCancel: (requestId) => invoke('pending_cancel', { requestId }),
     setSourceDirs: (dirs) => invoke('set_source_dirs', { dirs }),
     scanStart: (dirs, rememberSources = true) => invoke('scan_start', { dirs, rememberSources }),
+    importEdit: (code, token, patch) => invoke('import_edit', { code, token, patch }),
     setItemCode: (itemId, code) => invoke('set_item_code', { itemId, code }),
     scrapeStart: (itemIds, cachedSourcesOnly, refresh) => invoke('scrape_start', { itemIds, cachedSourcesOnly, refresh }),
     saveImportDefaults: rules => invoke('save_import_defaults', { rules }),

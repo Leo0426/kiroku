@@ -5,7 +5,7 @@ use crate::metadata::Metadata;
 #[path = "nfo_edit.rs"]
 mod edit;
 pub use edit::{merge_revision,merge_language_export,merge_actor_export};
-pub(crate) use edit::merge_version_export;
+pub(crate) use edit::{merge_version_export, fill_stream_details};
 
 fn version_labels(m: &Metadata) -> Vec<String> {
     m.artwork_phase.as_ref().or_else(|| m.artwork.as_ref().map(|a| &a.phase))

@@ -20,7 +20,7 @@ export const SETTING_LINKS: SettingLink[] = [
   { tab:'scan', label:'扫描黑名单', keywords:'广告 跳过 排除', target:'scan-black' },
   { tab:'scan', label:'最小体积', keywords:'扫描 大小 MB 视频', target:'scan-min' },
   { tab:'names', label:'名称规则', keywords:'别名 归一 标签 制作商 发行商 系列' },
-  { tab:'badges', label:'封面角标', keywords:'水印 图片 字幕 位置 大小', target:'badge-scale', fallbackTarget:'badges-enabled' },
+  { tab:'badges', label:'封面角标', keywords:'水印 图片 字幕 破解 LTX 位置 大小', target:'badge-scale', fallbackTarget:'badges-enabled' },
   { tab:'sources', label:'数据源与认证', keywords:'站点 域名 cookie 登录 启用 检查', target:'source-sites' },
   { tab:'sources', label:'请求间隔', keywords:'刮削 速率 节流', target:'interval' },
   { tab:'sources', label:'全局代理', keywords:'网络 proxy', target:'proxy' },

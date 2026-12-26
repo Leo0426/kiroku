@@ -11,11 +11,11 @@
 
   const fields: { key: keyof RestoreRules; label: string }[] = [
     { key: 'title', label: '标题' }, { key: 'tags', label: '标签' }, { key: 'actors', label: '演员' },
-    { key: 'favorite', label: '收藏' }, { key: 'metadata', label: '其他影片资料' },
+    { key: 'favorite', label: '收藏' }, { key: 'personal', label: '观看记录与备注' }, { key: 'metadata', label: '其他影片资料' },
     { key: 'poster', label: '海报' }, { key: 'fanart', label: '背景图' }, { key: 'avatars', label: '演员头像' },
   ]
   const labels: Record<string,string> = {
-    title:'标题', original_title:'原始标题', plot:'简介', actors:'演员', tags:'标签', favorite:'收藏',
+    title:'标题', original_title:'原始标题', plot:'简介', actors:'演员', tags:'标签', favorite:'收藏', personal:'观看记录与备注',
     director:'导演', studio:'片商', series:'系列', publisher:'发行商', release_date:'发行日期', runtime:'时长',
     locked_fields:'人工锁定字段', text_versions:'多语言文本', scores:'评分', artwork:'海报裁剪', hosted_actor_images:'托管头像',
   }

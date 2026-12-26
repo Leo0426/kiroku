@@ -55,6 +55,9 @@ impl Fixture {
             favorite: true,
             ..Default::default()
         };
+        src_meta.personal.note = "Package note".into();
+        src_meta.personal.watched = true;
+        src_meta.personal.rating = Some(6);
         src_meta.fields.title = Some("资料包标题".into());
         src_meta.text_versions.original.title = Some("原始语言片名".into());
         src_meta.fields.tags = vec!["资料标签".into()];
@@ -147,6 +150,27 @@ impl Fixture {
     fn read(&self, name: &str) -> Vec<u8> {
         fs::read(self.dest.join(name)).unwrap()
     }
+}
+
+#[test]
+fn personal_record_restore_honors_local_values_and_explicit_rules() {
+    let f = Fixture::new();
+    let restored = |rule| {
+        f.prepare(&Rules { personal: rule, ..Default::default() })
+            .unwrap().preview.unwrap().after.personal
+    };
+    assert!(restored(Rule::Keep).is_empty());
+    let imported = restored(Rule::Fill);
+    assert!(imported.watched);
+    assert_eq!(imported.rating, Some(6));
+    assert_eq!(imported.note, "Package note");
+    let mut local: Metadata = serde_json::from_slice(&f.read("kiroku.json")).unwrap();
+    local.personal.note = "Local note".into();
+    fs::write(f.dest.join("kiroku.json"), serde_json::to_vec(&local).unwrap()).unwrap();
+    assert_eq!(restored(Rule::Fill), local.personal);
+    assert_eq!(restored(Rule::Keep), local.personal);
+    assert_eq!(restored(Rule::Replace), imported);
+    assert!(!String::from_utf8(f.read("local-stem.nfo")).unwrap().contains("Package note"));
 }
 
 #[test]

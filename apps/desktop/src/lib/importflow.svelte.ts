@@ -429,6 +429,19 @@ class ImportFlow {
     }
   }
 
+  acceptEdit(code: string, preview: Preview) {
+    const entry = { code, preview, reusable: true }
+    this.localImports = [...this.localImports.filter(item => item.code !== code), entry]
+    const index = this.found.findIndex(item => item.code === code)
+    if (index === -1) this.found.push({ code, preview })
+    else this.found[index] = { code, preview }
+    this.statuses[code] = { kind: 'found' }
+    delete this.notes[code]
+    this.plans = []
+    this.picked = {}
+    this.planToken = undefined
+  }
+
   private setLocalResults(entries: LocalImportEntry[]) {
     this.localImports = entries
     this.found = entries.filter(entry => entry.reusable).map(({ code, preview }) => ({ code, preview }))

@@ -1,3 +1,4 @@
+import { DEFAULT_FILE_TPL, PLEX_FILE_TPL, previewTemplate, validateTemplate } from '../template-preview'
 import { restoreReview, takeRestore } from './package-restore'
 import { mockPackageExport } from './package-export'
 import { previewSupplement, applySupplement, undoSupplement, hasSupplement } from './supplement'
@@ -34,7 +35,7 @@ import type {
   SkipReason,
   Settings,
 } from '../types'
-import { genMovie, posterSvg, type MockMovie } from './data'
+import { genMovie, posterSvg, type MockMovie, type MockVideo } from './data'
 
 const KEY = 'kiroku-mock-settings-v2'
 
@@ -68,7 +69,7 @@ const DEFAULTS: Settings = {
   proxy: null,
   dir_template: '{actor}/{code}',
   nfo_language: 'current',
-  file_template: '{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]',
+  file_template: DEFAULT_FILE_TPL,
   download_extrafanart: false,
   retention: {historyDays:90,logDays:90},
   organize_mode: 'move',
@@ -80,7 +81,7 @@ const DEFAULTS: Settings = {
   scan: { extra_pattern: '(?i)sample|trailer|preview|预告|預告|样片|樣本|样本', blacklist: [], min_video_mb: 100 },
   badges: {
     enabled: false, scale: 0.08, poster: true, fanart: false, external_subtitle: true,
-    corners: { subtitle: 'top_left', uncensored: 'top_left', cracked: 'top_left', leaked: 'top_left', definition: 'top_left' },
+    corners: { subtitle: 'top_left', uncensored: 'top_left', cracked: 'top_left', ltx: 'top_left', leaked: 'top_left', definition: 'top_left' },
   },
   ai: normalizeAi(),
   library_root: null,
@@ -113,6 +114,7 @@ let settings: Settings = (() => {
     const raw = localStorage.getItem(KEY)
     if (!raw) return clone(DEFAULTS)
     const saved = JSON.parse(raw) as Partial<Settings>
+    if (saved.file_template === '{code}[-CD{cd?}][-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}]') saved.file_template = DEFAULT_FILE_TPL
     // 与 Rust 端 serde(default) 一致:旧设置缺的角标字段补默认值
     const badges = { ...clone(DEFAULTS.badges), ...saved.badges }
     badges.corners = { ...DEFAULTS.badges.corners, ...saved.badges?.corners }
@@ -131,7 +133,7 @@ const movies: MockMovie[] = (() => {
   return list.filter((m, i, a) => a.findIndex((x) => x.code === m.code) === i)
 })()
 
-interface HistoryRec extends JournalSummary { operations?: string[]; supplemented?: string[]; restoredAssets?: {key:string; before?:string; after:string}[]; appended?:{code:string;before:number;after:number}; added: string[]; revision?: { root: string; code: string; before: Metadata; after: Metadata; movie: MockMovie; imageBefore?:string; imageAfter?:string }; repaired?: { code: string; poster: boolean; fanart: boolean } }
+interface HistoryRec extends JournalSummary { operations?: string[]; supplemented?: string[]; restoredAssets?: {key:string; before?:string; after:string}[]; appended?:AppendedVideos[]; added: string[]; revision?: { root: string; code: string; before: Metadata; after: Metadata; movie: MockMovie; imageBefore?:string; imageAfter?:string }; repaired?: { code: string; poster: boolean; fanart: boolean } }
 const historyReads=new Map<string,{cancelled:boolean}>();const stoppedHistory=new Set<string>();let historyGeneration=0;
 function stopHistory(id:string){if(!id||id.length>100)return false;const active=historyReads.get(id);if(active){active.cancelled=true;return true}stoppedHistory.add(id);if(stoppedHistory.size>128)stoppedHistory.delete(stoppedHistory.values().next().value!);return false;}
 function invalidateHistory(nextRoot:Settings['library_root']){historyGeneration++;for(const r of historyReads.values())r.cancelled=true;historiesByRoot.set(settings.library_root,history.splice(0));history.push(...(historiesByRoot.get(nextRoot)??[]));}
@@ -243,10 +245,25 @@ function skipReason(name: string, size: number): SkipReason | null {
 function videoFixture(name: string): ScanFixture {
   const sample = SCAN_FILES.find(file => file.name === name)
   if (sample) return sample
-  const fc2 = /(?:^|[^a-z\d])FC2[-_ ]*(?:PPV[-_ ]*)?(\d{5,})(?!\d)/i.exec(name)
-  if (fc2) return { name, size: GB, number: 'FC2-' + fc2[1], over: { content_type: 'fc2', mosaic: null } }
-  const code = /(?:^|[^a-z\d])([a-z]{2,6})[-_](\d{2,5})(?!\d)/i.exec(name)
-  return { name, size: GB, number: code ? code[1].toUpperCase() + '-' + code[2] : null }
+  const stem = name.replace(/\.[^.]+$/, '').toUpperCase()
+  const fc2 = /(?:^|[^A-Z\d])FC2[-_ ]*(?:PPV[-_ ]*)?(\d{5,})(?!\d)/.exec(stem)
+  const code = /(?:^|[^A-Z\d])([A-Z]{2,6})[-_]?(\d{2,5})(?!\d)/.exec(stem)
+  const number = fc2 ? 'FC2-' + fc2[1] : code ? code[1] + '-' + code[2] : null
+  const over: Partial<FileInfo> = fc2 ? { content_type: 'fc2', mosaic: null } : {}
+  if (/-LTX(?![A-Z0-9])/.test(stem)) over.mosaic = 'ltx'
+  else if (/-U(C|MR)?(?![A-Z0-9])/.test(stem)) over.mosaic = 'cracked'
+  else if (/-LEAKC?(?![A-Z0-9])/.test(stem)) over.mosaic = 'leaked'
+  over.has_subtitle = /-(U?C|CH|LEAKC)(?![A-Z0-9])/.test(stem)
+  const part = /[-_ .]CD(\d{1,2})/.exec(stem) ?? /[-_]([1-9AB])(?:-(?:UC|CH|C|U|LTX|[48]K|2160P|1440P|1080P|720P|480P))*$/.exec(stem)
+  if (part) over.cd = part[1] === 'A' ? 1 : part[1] === 'B' ? 2 : Number(part[1])
+  const definition = /\b([48]K|2160P|1440P|1080P|720P|480P)\b/.exec(stem)?.[1]
+  if (definition) over.definition = definition === '2160P' ? '4K' : definition.replace('P', 'p')
+  return { name, size: GB, number, over }
+}
+
+function versionLabel(mosaic: FileInfo['mosaic'], subtitle: boolean, definition: string | null) {
+  const version = mosaic === 'ltx' ? 'LTX' : mosaic === 'cracked' ? '破解' : mosaic === 'leaked' ? '流出' : ''
+  return [definition, subtitle ? '中字' : '', version].filter(Boolean).join(' ')
 }
 
 const scanPathKey = (path: string) => path.replaceAll('\\', '/').replace(/\/+$/, '')
@@ -304,10 +321,61 @@ function urlSource(url: string, route: string[]): string {
 /** 按地址刮削时本次视为命中;页面不含番号时附带提示 */
 const pinnedUrl = new Map<string, string>()
 
+function movieDir(m: MockMovie) {
+  return originalDirs.get(m.code) ?? `${settings.library_root ?? '/Library'}/${m.actors[0]}/${m.code}`
+}
+// Generated samples have stable names. Imported and appended files retain their actual
+// preview targets, even when an edition has the same part number as an existing file.
+function movieVideos(m: MockMovie): MockVideo[] {
+  if (m.videos) return m.videos
+  const versions = m.parts === 2 && m.hue % 2 === 0
+  return Array.from({length:m.parts}, (_,index) => {
+    const part = m.parts > 1 && !versions ? index + 1 : null
+    const suffix = part ? `-CD${part}` : index ? '-LTX' : ''
+    return {name:`${m.code}${suffix}.mp4`, part, size:Math.round((1.6+index*0.4)*GB), badges:versions && index ? ['ltx'] : []}
+  })
+}
+function placedVideo(target: string, phase: FileInfo, size: number): MockVideo {
+  const badges: string[] = []
+  if (phase.has_subtitle) badges.push('subtitle')
+  if (phase.mosaic && phase.mosaic !== 'censored') badges.push(phase.mosaic)
+  if (phase.definition) badges.push(phase.definition.toLowerCase())
+  return {name:baseName(target), part:phase.cd, size, badges}
+}
+
+type AppendedVideos = { code:string; before:MockVideo[]; after:MockVideo[] }
+function addVideos(movie: MockMovie, videos: MockVideo[], changes: AppendedVideos[]) {
+  if (!videos.length) return
+  const before = movieVideos(movie)
+  const after = [...before, ...videos]
+  const previous = changes.find(c=>c.code===movie.code)
+  if (previous) previous.after = after
+  else changes.push({code:movie.code,before,after})
+  movie.videos = after
+  movie.parts = after.length
+}
+
 /** 与后端 facets_of 对应;样例角标按色相确定性分配 */
 function facetValues(m: MockMovie): Record<FacetKind, string[]> {
+  const streams = Object.values(edited.get(m.code)?.media_info ?? {})
+  const personal = edited.get(m.code)?.personal
   const badges = [m.hue % 3 === 0 ? 'subtitle' : '', m.contentType === 'uncensored' ? 'uncensored' : '', m.hue % 5 === 0 ? '4k' : ''].filter(Boolean)
-  return { tag: [...new Set(m.tags)], actor: [...new Set(m.actors)], studio: m.studio ? [m.studio] : [], series: m.series ? [m.series] : [], badge: badges, favorite: m.favorite ? ['yes'] : [] }
+  const files = movieVideos(m)
+  for (const file of files) for (const key of file.badges) if (!badges.includes(key)) badges.push(key)
+  const phase = edited.get(m.code)?.artwork_phase
+  if (phase) {
+    for (const key of ['subtitle','uncensored','cracked','ltx','leaked'] as const) {
+      if (phase[key] && !badges.includes(key)) badges.push(key)
+    }
+    if (phase.definition && !badges.includes(phase.definition.toLowerCase())) badges.push(phase.definition.toLowerCase())
+  }
+  return {
+    resolution: [...new Set(streams.flatMap(s => s.video.map(v => `${v.width}×${v.height}`)))],
+    videoCodec: [...new Set(streams.flatMap(s => s.video.map(v => v.codec)))],
+    audioCodec: [...new Set(streams.flatMap(s => s.audio.map(a => a.codec)))],
+    subtitleTrack: [...new Set(streams.flatMap(s => s.subtitles.map(t => t.language ?? 'und')))],
+    multiVersion: new Set(files.map(file=>file.part)).size < files.length ? ['yes'] : [],
+    watched: [personal?.watched ? 'yes' : 'no'], personalRating: personal?.rating ? [String(personal.rating)] : [], tag: [...new Set(m.tags)], actor: [...new Set(m.actors)], studio: m.studio ? [m.studio] : [], series: m.series ? [m.series] : [], badge: badges, favorite: m.favorite ? ['yes'] : [] }
 }
 
 const OUTCOME: Record<string, ScrapeStatus> = {
@@ -350,6 +418,25 @@ function localCompanionResults(): import('../types').LocalImportEntry[] {
 }
 
 const found = new Map<string, MockMovie>()
+let draftId = 0
+let importDraft: { token: number; meta: Metadata } | undefined
+
+function previewDraft(meta: Metadata): import('../types').Preview {
+  const local = scan.some(item => item.code?.id === meta.code && hasLocalCompanions(item))
+  const movie = found.get(meta.code)
+  return {
+    title: meta.title, originalTitle: meta.original_title, actors: meta.actors.slice(0, 4).map(a => a.name),
+    studio: meta.studio, releaseDate: meta.release_date, runtimeMin: meta.runtime_min, score: meta.scores[0]?.score ?? null,
+    cover: movie && !local && !movie.missingPoster ? posterSvg(meta.code, movie.hue) : null, coverIsLandscape: false,
+    sources: [...new Set(Object.values(meta.provenance ?? {}))], localCover: local,
+    localAssets: local ? '本地配套：NFO、海报、背景图' : undefined,
+  }
+}
+function applyDraft(movie: MockMovie, meta: Metadata) {
+  Object.assign(movie, { title: meta.title ?? '', plot: meta.plot ?? '', runtime: meta.runtime_min ?? 0,
+    originalTitle: meta.original_title ?? '', releaseDate: meta.release_date ?? '', actors: meta.actors.map(a => a.name),
+    studio: meta.studio ?? '', publisher: meta.publisher ?? '', series: meta.series, tags: meta.tags })
+}
 const sourceText=new Map<string,import('../types').TextVersions>()
 let plannedMode: Settings['organize_mode'] = 'move'
 let planToken: string | undefined
@@ -376,6 +463,8 @@ const toCard = async (m: MockMovie): Promise<MovieCard> => {
   addedAt: m.addedAt,
   parts: m.parts,
   favorite: !!m.favorite,
+  watched: !!edited.get(m.code)?.personal?.watched,
+  personalRating: edited.get(m.code)?.personal?.rating ?? null,
 })
 }
 
@@ -415,12 +504,44 @@ let languageBatch:import('../types').LanguageBatchPreview|null=null,languageSett
 let editBatch:import('../types').LanguageBatchPreview|null=null,editSettings:Settings|null=null
 let avatarBatch: { token:string; root:string; settings:Settings; items:RevisionPreview[] } | null = null
 
+const hasValue = (v: unknown) => v != null && (Array.isArray(v) ? v.length > 0 : typeof v === 'string' ? v.trim().length > 0 : true)
+async function refreshFields(code: string, detail: import('../types').MovieDetail, after: Metadata, update: Extract<import('../types').BatchEdit, {kind:'refresh'}>) {
+  const contentType = (detail.contentType ?? 'censored') as keyof Settings['routes']
+  const route = sourceRoute(code, contentType)
+  const nonempty = hasValue
+  if (update.fields.some(f=>!EDITABLE_FIELDS.some(e=>e.key===f))) throw '不可更新字段'
+  if (!route.length) throw '该内容类型没有可用的数据源'
+  const movie=movies.find(m=>m.code===code)!
+  // Deterministic fixture source values, independent from manual library edits.
+  const {raw_sources: _previousSnapshots, personal: _personal, media_info: _media, ...baseFields}=clone(detail.meta)
+  const raw={...baseFields, title:`${code} 原站标题`, plot:`${code} 原站简介`, studio:movie.studio}
+  const snapshots={...after.raw_sources}
+  for (const cfg of settings.sources.filter(s=>route.includes(s.id))) {
+    if (update.force || !snapshots[cfg.id] || snapshots[cfg.id].cache_identity!==await identity(cfg.base,cfg.cookie,settings.proxy,effectiveApi(cfg))) snapshots[cfg.id]=await sourceSnapshot(code,contentType,cfg,settings.proxy,raw)
+  }
+  after.raw_sources=snapshots
+  const adopted:string[]=[]
+  for (const field of update.fields) {
+    const chain=[...new Set([...(settings.field_priority[field]??[]).filter(s=>route.includes(s)),...route])].filter(s=>!settings.field_blacklist[field]?.includes(s))
+    const site=chain.find(s=>nonempty(snapshots[s]?.fields[field as keyof Metadata]))
+    if (!site) continue
+    const value=snapshots[site].fields[field as keyof Metadata], old=after[field as keyof Metadata]
+    if (after.locked_fields?.includes(field) || !nonempty(value) || (!update.replace && nonempty(old))) continue
+    adopted.push(field)
+    if(after.name_projection)delete after.name_projection[field]
+    Object.assign(after,{[field]:clone(value)});invalidateText(after,field); after.provenance={...after.provenance,[field]:site};recoverText(after)
+    if(snapshots[site].fields.source_url)after.source_urls={...after.source_urls,[site]:publicUrl(snapshots[site].fields.source_url!)}
+    else delete after.source_urls[site]
+  }
+  Object.assign(after,projectNames(after,settings.name_rules,adopted).metadata)
+}
+
 async function applyRevisionBatch(jobId:number, root:string, items:RevisionPreview[], captured:Settings) {
   const results:import('../types').RevisionResult[]=[],failed:string[]=[],skipped:string[]=[]
   for(const preview of items){
     await sleep(40)
     if(job?.cancelled)break
-    if(JSON.stringify(preview.before)===JSON.stringify(preview.after)){skipped.push(preview.code);continue}
+    if(!preview.changes.length && JSON.stringify(preview.before)===JSON.stringify(preview.after)){skipped.push(preview.code);continue}
     try{
       const detail=await mockApi.libraryGet(preview.code)
       if(!detail||detail.dir!==preview.dir||JSON.stringify(detail.meta)!==JSON.stringify(preview.before))throw '预览后磁盘内容已变化'
@@ -429,7 +550,9 @@ async function applyRevisionBatch(jobId:number, root:string, items:RevisionPrevi
       history.unshift({id:journalId,ts:Date.now(),status:'applied',itemCount:1,opCount:2,codes:[preview.code],trashed:0,pendingOperations:0,error:null,added:[],revision:{root,code:preview.code,before:clone(preview.before),after:clone(preview.after),movie:clone(movie)}})
       originalDirs.set(preview.code,detail.dir)
       edited.set(preview.code,clone(preview.after))
-      movie.tags=[...preview.after.tags];movie.favorite=!!preview.after.favorite
+      applyDraft(movie, preview.after)
+      if (preview.changes.some(c => c.field === 'streamdetails')) movie.hasStreamDetails = true
+      movie.favorite = !!preview.after.favorite
       results.push({jobId,root,code:preview.code,journalId,error:null,indexError:null})
       emitMock('library:changed',{jobId})
     }catch(e){failed.push(`${preview.code}：${e}`)}
@@ -484,6 +607,14 @@ function matchingMovies(q: Query) {
       if (q.contentType && m.contentType !== q.contentType) return false
       if (q.year && m.year !== q.year) return false
       if (q.minScore !== undefined && (m.score == null || m.score < q.minScore)) return false
+      if (q.missing === 'title' && m.title.trim()) return false
+      if (q.missing === 'plot' && m.plot.trim()) return false
+      if (q.missing === 'actors' && m.actors.length) return false
+      if (q.missing === 'tags' && m.tags.length) return false
+      if (q.missing === 'studio' && m.studio.trim()) return false
+      if (q.missing === 'runtime' && (edited.has(m.code) ? edited.get(m.code)?.runtime_min : m.runtime) != null) return false
+      if (q.missing === 'fanart' && !m.missingFanart) return false
+      if (q.missing === 'mediaInfo' && Object.keys(edited.get(m.code)?.media_info ?? {}).length >= m.parts) return false
       if (q.missing === 'poster' && !m.missingPoster) return false
       if (q.missing === 'score' && m.score != null) return false
       if (q.missing === 'year' && m.year != null) return false
@@ -526,7 +657,29 @@ export const mockApi: Api = {
 
   async maintenancePreview(includeRecent=false,requestId){const id=begin();try{if(requestId!==undefined)emitMock('job:started',{jobId:id,requestId});await sleep(20);if(job?.cancelled)throw '预览已取消';maintenanceToken=String(id);maintenanceSettings=JSON.stringify(settings);return {token:maintenanceToken,root:settings.library_root??'',logDir:'/mock/logs',policy:includeRecent?{historyDays:0,logDays:0}:clone(settings.retention),scannedAt:Math.floor(Date.now()/1000),candidateBytes:maintenanceCleaned?0:2048,protected:['现有影片原图与有效撤销记录受到保护'],candidates:maintenanceCleaned?[]:[{id:'original:unused',kind:'original',paths:[`${settings.library_root}/.kiroku-original-unused.png`],bytes:2048,description:'无引用的旧原图（模拟）'}]}}finally{end()}},
   async maintenanceApply(token,selected,requestId){const id=begin();try{if(requestId!==undefined)emitMock('job:started',{jobId:id,requestId});await sleep(20);if(token!==maintenanceToken||maintenanceSettings!==JSON.stringify(settings))throw '预览已过期或设置变化';maintenanceToken='';if(selected.some(s=>s!=='original:unused'))throw '未知候选';if(job?.cancelled)return {removed:0,skipped:[],failed:[],cancelled:true};maintenanceCleaned=!!selected.length;return {removed:selected.length,skipped:[],failed:[],cancelled:false}}finally{end()}},
-  async libraryHealth(requestId){const id=begin();try{if(requestId!==undefined)emitMock('job:started',{jobId:id,requestId});await sleep(250);return {root:settings.library_root??'',scannedAt:Math.floor(Date.now()/1000),scanned:movies.length,cancelled:!!job?.cancelled,issues:movies.filter(m=>m.missingPoster).map(m=>({kind:'missingArtwork',severity:'warning',dir:`${settings.library_root}/${m.code}`,code:m.code,path:`${settings.library_root}/${m.code}/poster.jpg`,message:'缺少 poster 图片',action:'repairImages'}))}}finally{end()}},
+  async libraryHealth(requestId, duplicates = false) {
+    const id = begin(requestId)
+    try {
+      const root = settings.library_root ?? ''
+      const issues: import('../types').HealthIssue[] = movies.filter(m => m.missingPoster).map(m => ({
+        kind: 'missingArtwork', severity: 'warning', dir: movieDir(m), code: m.code,
+        path: `${movieDir(m)}/poster.jpg`, message: '缺少 poster 图片', action: 'repairImages',
+      }))
+      emitMock('library:health-progress', {jobId:id, done:movies.length})
+      await sleep(250)
+      if (duplicates && !job?.cancelled) {
+        const [a,b] = movies
+        emitMock('library:health-progress', {jobId:id, doneBytes:GB, totalBytes:2*GB})
+        await sleep(120)
+        if (!job?.cancelled) issues.push({
+          kind: 'duplicateVideo', severity: 'warning', dir: movieDir(a), code: a.code,
+          path: `${movieDir(a)}/${movieVideos(a)[0].name}`, related: `${movieDir(b)}/${movieVideos(b)[0].name}`,
+          message: '两个独立视频的大小与完整 SHA-256 校验值相同', action: 'reveal',
+        })
+      }
+      return {root, scannedAt: Math.floor(Date.now()/1000), scanned: movies.length, cancelled: !!job?.cancelled, issues}
+    } finally { end() }
+  },
   async revealLibraryPath(path){if(!path.startsWith(settings.library_root??'!'))throw '路径不在库内';console.info('[mock] reveal',path)},
   async sourcesCheck(ids, draft, requestId) {
     const config = clone(draft ?? settings)
@@ -562,7 +715,24 @@ export const mockApi: Api = {
     const id=begin(requestId);pendingAppend=null
     try{
       const detail=await mockApi.libraryGet(code);if(job?.cancelled)throw '已取消';if(!detail)throw '影片不存在';if(target&&target!==detail.dir)throw '目标不匹配'
-      pendingAppend={token:String(id),root:settings.library_root??'',code,targetDir:detail.dir,ops:inputs.map(from=>({[settings.organize_mode === 'move' ? 'MoveFile' : settings.organize_mode === 'copy' ? 'CopyFile' : settings.organize_mode === 'hardlink' ? 'HardlinkFile' : 'SymlinkFile']:{from,to:`${detail.dir}/${from.split('/').pop()}`}})),skipped:[],conflicts:[]}
+      const newVersions: string[] = []
+      const operation = settings.organize_mode === 'move' ? 'MoveFile' : settings.organize_mode === 'copy' ? 'CopyFile' : settings.organize_mode === 'hardlink' ? 'HardlinkFile' : 'SymlinkFile'
+      const ops = inputs.map(from => {
+        const name = baseName(from)
+        let to = detail.dir + '/' + name
+        if (isVideoPath(name)) {
+          const file = videoFixture(name)
+          const phase = info(file.number, file.over)
+          const anchor = detail.files.find(v => v.part === phase.cd)
+          const label = versionLabel(phase.mosaic, phase.has_subtitle, phase.definition)
+          if (anchor && label) {
+            to = anchor.path.replace(/\.[^.]+$/, '') + ' - ' + label + name.slice(name.lastIndexOf('.'))
+            newVersions.push(to)
+          }
+        }
+        return { [operation]: { from, to } }
+      })
+      pendingAppend={token:String(id),root:settings.library_root??'',code,targetDir:detail.dir,ops,newVersions,skipped:[],conflicts:[]}
       appendSettings=JSON.stringify(settings);return clone(pendingAppend)
     }finally{end()}
   },
@@ -572,8 +742,16 @@ export const mockApi: Api = {
       const p=pendingAppend;pendingAppend=null;if(!p||p.token!==token||appendSettings!==JSON.stringify(settings))throw '追加预览已过期或设置已变化'
       await sleep(40)
       if(job?.cancelled)return {journalId:'',completed:0,skipped:[],failed:[],cancelled:true}
-      const m=movies.find(m=>m.code===p.code)!;const before=m.parts;m.parts+=p.ops.filter(o=>/\.(mp4|mkv)$/i.test(Object.values(o)[0]!.to)).length
-      const journalId=String(Date.now());history.unshift({id:journalId,ts:Date.now(),status:'applied',itemCount:1,opCount:p.ops.length,trashed:0,pendingOperations:0,codes:[p.code],added:[],appended:{code:p.code,before,after:m.parts},error:null})
+      const m = movies.find(m=>m.code===p.code)!
+      const appended: AppendedVideos[] = []
+      const videos = p.ops.flatMap(op=>{
+        const {from,to} = Object.values(op)[0]!
+        if (!isVideoPath(to)) return []
+        const source = videoFixture(baseName(from))
+        return [placedVideo(to, info(source.number,source.over), source.size)]
+      })
+      addVideos(m,videos,appended)
+      const journalId=String(Date.now());history.unshift({id:journalId,ts:Date.now(),status:'applied',itemCount:1,opCount:p.ops.length,trashed:0,pendingOperations:0,codes:[p.code],added:[],appended,error:null})
       emitMock('library:changed',{jobId:id});return {journalId,completed:p.ops.length,skipped:[],failed:[],cancelled:false}
     }finally{end()}
   },
@@ -600,7 +778,7 @@ export const mockApi: Api = {
     const solver = s.solver.url.trim()
     if (solver && !/^https?:\/\/\S+$/.test(solver)) throw '求解器地址必须是 http(s) 地址'
     if (solver && !(s.solver.timeout_secs > 0)) throw '求解器超时必须大于 0'
-    const {validateTemplate}=await import('../template-preview');if(s.dir_template!==settings.dir_template)validateTemplate(s.dir_template,false);if(s.file_template!==settings.file_template)validateTemplate(s.file_template,true)
+    if(s.dir_template!==settings.dir_template)validateTemplate(s.dir_template,false);if(s.file_template!==settings.file_template)validateTemplate(s.file_template,true)
     const rootChanged = settings.library_root !== s.library_root
     if (rootChanged && job) throw '有任务正在运行,请等待完成后再更换媒体库'
     const updated = clone(s)
@@ -732,6 +910,7 @@ export const mockApi: Api = {
       }
       found.clear()
       foundMetadata.clear()
+      importDraft = undefined
       plans = []
       const localImports = localCompanionResults()
       const codes = new Set(scan.filter((s) => s.code).map((s) => s.code!.id))
@@ -765,15 +944,66 @@ export const mockApi: Api = {
     scan[itemId] = {
       ...it,
       info: { ...it.info, number: id, content_type: ct, matched: true, prefix: short ? 'FZ' : id.split('-')[0] },
-      code: { kind: fc2 ? 'Fc2' : 'Standard', id, content_type: ct, part: it.info.cd, subtitled: it.info.has_subtitle, mosaic: it.info.mosaic === 'cracked' || it.info.mosaic === 'leaked' ? it.info.mosaic : fc2 ? null : short ? 'uncensored' : 'censored', definition: it.info.definition },
+      code: { kind: fc2 ? 'Fc2' : 'Standard', id, content_type: ct, part: it.info.cd, subtitled: it.info.has_subtitle, mosaic: it.info.mosaic === 'ltx' || it.info.mosaic === 'cracked' || it.info.mosaic === 'leaked' ? it.info.mosaic : fc2 ? null : short ? 'uncensored' : 'censored', definition: it.info.definition },
     }
+    importDraft = undefined
+    const retained = [...foundMetadata].filter(([code]) => it.code?.id === id || (code !== it.code?.id && code !== id))
+    const saved = new Map(found)
     found.clear()
     foundMetadata.clear()
     plans = []
-    return { ...scan[itemId], localImports: localCompanionResults() }
+    const entries = localCompanionResults()
+    for (const [code, meta] of retained) {
+      if (!saved.has(code)) continue
+      found.set(code, saved.get(code)!)
+      foundMetadata.set(code, meta)
+      const entry = { code, reusable: true, preview: previewDraft(meta) }
+      const index = entries.findIndex(e => e.code === code)
+      if (index === -1) entries.push(entry)
+      else entries[index] = entry
+    }
+    return { ...scan[itemId], localImports: entries }
+  },
+
+  async importEdit(code, token, patch) {
+    if (job) throw '有任务正在运行,请稍后再试'
+    const item = scan.find(s => s.code?.id === code)
+    if (!item?.code) throw '扫描结果已变化，请重新选择影片'
+    if (movies.some(m => m.code === code)) throw '媒体库已有同号影片，追加文件会沿用库内资料。请到影片详情编辑。'
+    let meta: Metadata
+    if (!patch) {
+      meta = clone(foundMetadata.get(code) ?? {
+        code, title: null, original_title: null, plot: null, release_date: null, runtime_min: null, studio: null,
+        publisher: null, series: null, actors: [], tags: [], directors: [], scores: [], source_urls: {},
+      })
+      importDraft = { token: ++draftId, meta }
+    } else {
+      if (!importDraft || token !== importDraft.token || code !== importDraft.meta.code) throw '导入资料已变化，请重新打开编辑器'
+      meta = clone(importDraft.meta)
+      for (const [key, value] of Object.entries(patch)) {
+        if (!EDITABLE_FIELDS.some(f => f.key === key)) throw '不可人工编辑字段'
+        if (JSON.stringify(meta[key as keyof Metadata]) === JSON.stringify(value)) continue
+        Object.assign(meta, { [key]: value })
+        meta.locked_fields = [...new Set([...(meta.locked_fields ?? []), key])]
+        meta.provenance = { ...meta.provenance, [key]: 'manual' }
+        delete meta.name_projection?.[key]
+      }
+      if (!meta.title?.trim()) throw '请填写影片标题'
+      if (meta.runtime_min != null && (!Number.isInteger(meta.runtime_min) || meta.runtime_min < 0 || meta.runtime_min > 4294967295)) throw '时长必须是非负整数'
+      const movie = found.get(code) ?? { ...newMovie(code, item.code.content_type, 1), missingPoster: true, missingFanart: true, score: 0 }
+      applyDraft(movie, meta)
+      found.set(code, movie)
+      foundMetadata.set(code, meta)
+      importDraft = undefined
+      plans = []
+      planToken = undefined
+    }
+    const values = Object.fromEntries(EDITABLE_FIELDS.map(f => [f.key, meta[f.key as keyof Metadata]])) as import('../types').ImportValues
+    return { token: draftId, values: clone(values), preview: previewDraft(meta) }
   },
 
   async scrapeStart(itemIds, cachedSourcesOnly = false, refresh = false) {
+    importDraft = undefined
     const id = begin()
     const items = itemIds.map(i => scan[i]).filter(s => s?.code)
     // Synthetic source folder for browser-only previews and integration tests.
@@ -843,6 +1073,15 @@ export const mockApi: Api = {
             if(!pinnedUrl.has(c.id))importSnapshots[snapshotKey(c.id,c.content_type,cfg.id)]=snapshot
           }
           saveImportSnapshots()
+          const previous = foundMetadata.get(c.id)
+          if (previous?.locked_fields?.length) {
+            metadata.locked_fields = [...previous.locked_fields]
+            for (const key of previous.locked_fields) {
+              Object.assign(metadata, { [key]: previous[key as keyof Metadata] })
+              metadata.provenance = { ...metadata.provenance, [key]: previous.provenance?.[key] ?? 'manual' }
+            }
+            applyDraft(m, metadata)
+          }
           const projected=projectNames(metadata,settings.name_rules).metadata
           foundMetadata.set(c.id,projected);m.actors=projected.actors.map(a=>a.name);m.tags=projected.tags;m.studio=projected.studio??'';m.publisher=projected.publisher??'';m.series=projected.series
           found.set(c.id, m)
@@ -850,10 +1089,10 @@ export const mockApi: Api = {
             title: m.title, originalTitle: m.originalTitle, cover: posterSvg(m.code, m.hue), coverIsLandscape: false,
             releaseDate: m.releaseDate, runtimeMin: m.runtime, studio: m.studio, actors: m.actors, score: m.score, sources: route, localAssets,
           }
-        } else if (hasLocal && found.has(c.id)) {
+        } else if ((hasLocal || foundMetadata.get(c.id)?.locked_fields?.length) && found.has(c.id)) {
           const m = found.get(c.id)!
           outcome = { kind: 'found' }; nFound++; fallback = true
-          preview = { title: m.title, originalTitle: m.originalTitle, cover: null, coverIsLandscape: false, releaseDate: m.releaseDate, runtimeMin: m.runtime, studio: m.studio, actors: m.actors, score: m.score, sources: ['local_nfo'], localAssets, localCover: true }
+          preview = previewDraft(foundMetadata.get(m.code)!)
         } else if (outcome.kind === 'notFound') nMissing++
         else nFailed++
         const url = pinnedUrl.get(c.id); pinnedUrl.delete(c.id)
@@ -898,7 +1137,6 @@ export const mockApi: Api = {
     Object.values(renames).forEach(checkImportName)
     const root = config.library_root
     if (!root) throw '请先设置媒体库目录'
-    const {previewTemplate}=await import('../template-preview')
     await sleep(0)
     if (job?.cancelled) throw '计划已取消'
     if (JSON.stringify(settings) !== JSON.stringify(before)) throw '设置或媒体库已变化，请重新生成整理计划'
@@ -911,8 +1149,8 @@ export const mockApi: Api = {
       const meta=foundMetadata.get(m.code);if(meta){const projected=projectNames(meta,config.name_rules).metadata;foundMetadata.set(m.code,projected);m.actors=projected.actors.map(a=>a.name);m.tags=projected.tags;m.studio=projected.studio??'';m.publisher=projected.publisher??'';m.series=projected.series}
       const part = it.code!.part
       const c=it.code!,ext=it.path.split('.').pop()??'mp4',names=[...new Set(m.actors)]
-      const context:Record<string,string>={code:m.code,number:m.code,title:m.title,original_title:m.originalTitle??'',actor:m.actors[0]??'',actress:m.actors[0]??'',actors:names.join('、'),actresses:names.join('、'),year:m.releaseDate.slice(0,4),release:m.releaseDate,runtime:String(m.runtime),score:String(m.score),studio:m.studio,publisher:m.publisher,series:m.series??'',directors:'',prefix:m.code.split('-').slice(0,-1).join('-'),suffix:m.code.split('-').pop()??'',ext,content_type:c.content_type,raw_name:it.path.split('/').pop()!.replace(/\.[^.]+$/,''),raw_dir:it.path.split('/').slice(-2,-1)[0]??'',cd:part?String(part):'',sub:c.subtitled?'C':'',mosaic:c.mosaic??'',def:c.definition??''}
-      const fileTpl=config.plex.naming?'{code}[-{mosaic?|cracked=U,leaked=LEAK,censored=,uncensored=}{sub?}][ {title}][ - cd{cd?}]':config.file_template
+      const context:Record<string,string>={resolution:'1920x1080',vcodec:'AVC',acodec:'AAC',code:m.code,number:m.code,title:m.title,original_title:m.originalTitle??'',actor:m.actors[0]??'',actress:m.actors[0]??'',actors:names.join('、'),actresses:names.join('、'),year:m.releaseDate.slice(0,4),release:m.releaseDate,runtime:String(m.runtime),score:String(m.score),studio:m.studio,publisher:m.publisher,series:m.series??'',directors:'',prefix:m.code.split('-').slice(0,-1).join('-'),suffix:m.code.split('-').pop()??'',ext,content_type:c.content_type,raw_name:it.path.split('/').pop()!.replace(/\.[^.]+$/,''),raw_dir:it.path.split('/').slice(-2,-1)[0]??'',cd:part?String(part):'',sub:c.subtitled?'C':'',mosaic:c.mosaic??'',def:c.definition??''}
+      const fileTpl=config.plex.naming?PLEX_FILE_TPL:config.file_template
       const preview=previewTemplate(config.dir_template,renames[it.id] ? fileTpl + ' - ' + renames[it.id] : fileTpl,context)
       if (!preview.error && renames[it.id] && !preview.file.endsWith(' - '+renames[it.id]+'.'+ext)) preview.error='文件名太长，无法保留另存后缀。请缩短文件名模板或后缀'
       const to = `${root}/${preview.directory}/${preview.file}`
@@ -929,7 +1167,7 @@ export const mockApi: Api = {
         taken.add(path)
       }
       // ADR-0008:库里已有该番号、文件带中字/清晰度/破解标记 → 作为新版本并存,默认不选
-      const label=[c.definition,c.subtitled?'中字':null,c.mosaic==='cracked'?'破解':c.mosaic==='leaked'?'流出':null].filter(Boolean).join(' ')
+      const label = versionLabel(c.mosaic, c.subtitled, c.definition)
       if(lib.has(m.code)&&(label||renames[it.id])&&!preview.error){const dir=originalDirs.get(m.code)??`${root}/${m.actors[0]}/${m.code}`;const target=`${dir}/${m.code} - ${renames[it.id]||label}.${ext}`;return {itemId:it.id,code:m.code,title:m.title,from:it.path,to:target,extras:[],conflict:null,conflicts:[],selected:false,newVersion:true,notices:[`库中已有该分片的其他版本，将作为新版本并存：${m.code} - ${renames[it.id]||label}.${ext}；确认后请手动勾选`,'追加到已有影片，保留元数据和海报'],_movie:m} as PlanItem & { _movie: MockMovie }}
       const conflict = conflicts[0]?.kind ?? null
       return {
@@ -990,6 +1228,7 @@ export const mockApi: Api = {
     }
     ;(async () => {
       const added: string[] = []
+      const appended: AppendedVideos[] = []
       let done = 0
       let cancelled = false
       log('info', `开始整理 ${chosen.length} 项 → ${settings.library_root}${settings.cleanup_source ? ',完成后清理原文件夹' : ''}`)
@@ -1018,14 +1257,25 @@ export const mockApi: Api = {
         done++
         const m = p._movie!
         const existing = movies.find((x) => x.code === m.code)
-        if (existing) existing.parts += 1
+        const source = scan.find(item => item.id === p.itemId)!
+        const file = placedVideo(p.to,source.info,source.size)
+        if (existing) addVideos(existing,[file],appended)
         else {
-          movies.unshift({ ...m, addedAt: Math.floor(Date.now() / 1000) }); added.push(m.code)
+          movies.unshift({ ...m, videos:[file], parts:1, addedAt: Math.floor(Date.now() / 1000) }); added.push(m.code)
           const meta=foundMetadata.get(m.code);if(meta)edited.set(m.code,clone(meta))
           originalDirs.set(m.code,p.to.slice(0,p.to.lastIndexOf('/')))
           // Snapshots were captured before AI/name projections during scraping.
           // Never regenerate them from normalized import metadata.
           const imported=clone(meta ?? (await mockApi.libraryGet(m.code))!.meta)
+          const versions = chosen.filter(plan => plan.code === m.code).map(plan => scan[plan.itemId]?.code)
+          imported.artwork_phase = {
+            subtitle: versions.some(c => c?.subtitled),
+            uncensored: versions.some(c => c?.content_type === 'uncensored' || c?.mosaic === 'uncensored'),
+            cracked: versions.some(c => c?.mosaic === 'cracked'),
+            ltx: versions.some(c => c?.mosaic === 'ltx'),
+            leaked: versions.some(c => c?.mosaic === 'leaked'),
+            definition: ['8K','4K','1440p','1080p','720p','480p','HD','SD'].find(d => versions.some(c => c?.definition === d)) ?? null,
+          }
           imported.asset_stem = p.extras.find(x => x.endsWith('.nfo'))?.slice(0, -4) ?? p.to.split('/').pop()!.replace(/\.[^.]+$/, '')
           imported.text_versions=clone(sourceText.get(m.code)??imported.text_versions??{original:{},localized:{}});imported.nfo_language=settings.nfo_language
           edited.set(m.code,imported);originalDirs.set(m.code,dir)
@@ -1049,7 +1299,7 @@ export const mockApi: Api = {
         ? candidates.filter(dir=>sourceRoots.some(root=>dir.startsWith(root+'/'))&&!retained.some(item=>item.path.startsWith(dir+'/'))) : []
       const record: HistoryRec = {
         id: String(Date.now()), ts: Date.now(), status: cancelled ? 'partial' : 'applied',
-        itemCount: codes.length, opCount: operations.length, operations, codes, added,
+        itemCount: codes.length, opCount: operations.length, operations, codes, added, appended,
         trashed: cleaned.length, pendingOperations: 0, error: null,
       }
       history.unshift(record)
@@ -1109,7 +1359,16 @@ export const mockApi: Api = {
     if (h.status === 'rolledBack') return { indexError: null, failures: [], status: 'rolledBack' }
     if(h.restoredAssets?.some(a=>restoredAssets.get(a.key)!==a.after))return {indexError:null,failures:['图片已发生变化，请先检查'],status:'partial'}
     if(h.supplemented) undoSupplement(h.supplemented)
-    if(h.appended){const m=movies.find(m=>m.code===h.appended!.code);if(!m||m.parts!==h.appended.after)return {indexError:null,failures:['影片已变化，拒绝撤销'],status:'partial'};m.parts=h.appended.before}
+    for (const item of h.appended ?? []) {
+      const m = movies.find(m=>m.code===item.code)
+      if (!m || JSON.stringify(movieVideos(m)) !== JSON.stringify(item.after))
+        return {indexError:null,failures:['影片已变化，拒绝撤销'],status:'partial'}
+    }
+    for (const item of h.appended ?? []) {
+      const m = movies.find(m=>m.code===item.code)!
+      m.videos = item.before
+      m.parts = item.before.length
+    }
     if (h.revision) {
       const r = h.revision
       if (settings.library_root !== r.root || JSON.stringify(edited.get(r.code)) !== JSON.stringify(r.after)) return { indexError: null, failures: ['元数据发生外部变动，已拒绝撤销'], status: 'partial' }
@@ -1140,7 +1399,7 @@ export const mockApi: Api = {
   async libraryOverview(query) {
     const list = clone(matchingMovies(query))
     const scores = list.flatMap(m => m.score == null ? [] : [m.score])
-    const result = { movies:list.length, files:list.reduce((n,m) => n + m.parts,0), bytes:list.reduce((n,m) => n + Array.from({length:m.parts},(_,i) => Math.round((1.6 + i * 0.4) * GB)).reduce((a,b) => a+b,0),0), favorites:list.filter(m => facetValues(m).favorite.length > 0).length, averageScore:scores.length ? scores.reduce((a,b) => a+b,0)/scores.length : null, missingPoster:list.filter(m => m.missingPoster).length, missingScore:list.filter(m => m.score == null).length, missingYear:list.filter(m => m.year == null).length }
+    const result = { movies:list.length, files:list.reduce((n,m) => n + m.parts,0), bytes:list.reduce((n,m) => n + movieVideos(m).reduce((sum,file)=>sum+file.size,0),0), favorites:list.filter(m => facetValues(m).favorite.length > 0).length, averageScore:scores.length ? scores.reduce((a,b) => a+b,0)/scores.length : null, missingPoster:list.filter(m => m.missingPoster).length, missingScore:list.filter(m => m.score == null).length, missingYear:list.filter(m => m.year == null).length }
     await sleep(40)
     return result
   },
@@ -1181,8 +1440,7 @@ export const mockApi: Api = {
       const selected = options?.codes ? new Set(options.codes) : null
       const snapshot = new Map(movies.map(m => {
         const dir = originalDirs.get(m.code) ?? `${settings.library_root ?? '/Library'}/${m.actors[0]}/${m.code}`
-        return [m.code, { tags: [...m.tags].sort().join(' / '), paths: Array.from({length:m.parts}, (_,i) =>
-          `${dir}/${m.code}${m.parts>1?`-CD${i+1}`:''}.mp4`).join('\n') }]
+        return [m.code, { tags: [...m.tags].sort().join(' / '), paths: movieVideos(m).map(file => `${dir}/${file.name}`).join('\n') }]
       }))
       const page = await mockApi.libraryList({ ...query, offset: 0, limit: Math.max(1, movies.length) })
       const chunks = ['\ufeff'+columns.map(c=>csvLabels[c]).join(',')+'\r\n']
@@ -1193,7 +1451,8 @@ export const mockApi: Api = {
         const m=page.items[i]
         if(selected && !selected.has(m.code))continue
         const values={...snapshot.get(m.code)!, code:m.code,title:m.title??'',year:String(m.year??''),actors:m.actors.join(' / '),
-          score:m.score===null?'':(m.score/10).toFixed(1),parts:String(m.parts),favorite:m.favorite?'是':'否'}
+          score:m.score===null?'':(m.score/10).toFixed(1),parts:String(m.parts),favorite:m.favorite?'是':'否',
+          watched:m.watched?'已看':'未看',personalRating:String(m.personalRating??'')}
         chunks.push(columns.map(c=>csvCell(values[c])).join(',')+'\r\n')
         count++
       }
@@ -1220,7 +1479,7 @@ export const mockApi: Api = {
   async libraryGet(code): Promise<MovieDetail | null> {
     const m = movies.find((x) => x.code === code)
     if (!m) return null
-    const dir = originalDirs.get(code) ?? `${settings.library_root ?? '/Library'}/${m.actors[0]}/${m.code}`
+    const dir = movieDir(m)
     const fanart=restoredAssets.get(dir+'/fanart') ?? (m.missingFanart ? null : posterSvg(m.code, (m.hue + 20) % 360))
     const localActorNames=(edited.get(code)?.actors.map(a=>a.name)??m.actors).filter(name=>restoredAssets.has(dir+'/.actors/'+name)||hasSupplement(dir+'/.actors/'+name+'.png'))
     return {
@@ -1232,8 +1491,9 @@ export const mockApi: Api = {
         tags: m.tags, directors: [], scores: [{ site: 'javdb', score: m.score }], source_urls: { javdb: 'https://javdb.com/' }, provenance: { title: 'javdb', actors: 'javbus' }, locked_fields: [],
       },
       dir,
-      files: Array.from({ length: m.parts }, (_, i) => ({
-        path: `${dir}/${m.code}${m.parts > 1 ? `-CD${i + 1}` : ''}.mp4`, part: m.parts > 1 ? i + 1 : null, size: Math.round((1.6 + i * 0.4) * GB),
+      files: movieVideos(m).map(file => ({
+        mediaInfo: edited.get(code)?.media_info?.[file.name],
+        path: `${dir}/${file.name}`, part:file.part, size:file.size,
       })),
       fanart, fanartVersion: await imageVersion(fanart),
     }
@@ -1259,7 +1519,7 @@ export const mockApi: Api = {
       if(Object.values(crop).some(v=>!Number.isInteger(v)||v<0)||!crop.width||!crop.height||crop.x+crop.width>800||crop.y+crop.height>600)throw '裁剪框超出原图范围'
       const current=await mockApi.libraryGet(code);if(!current||JSON.stringify(current.meta)!==JSON.stringify(o.before))throw '磁盘内容已变化'
       const img=new Image();img.src=bytesUrl(o.image);await img.decode();const canvas=document.createElement('canvas');canvas.width=crop.width;canvas.height=crop.height;canvas.getContext('2d')!.drawImage(img,crop.x,crop.y,crop.width,crop.height,0,0,crop.width,crop.height)
-      const after=clone(o.before);after.artwork={original:`.kiroku-original-${code}.png`,digest:`mock-${code}`,source_url:'浏览器预览示例原图',crop:clone(crop),phase:{subtitle:false,uncensored:false,cracked:false,leaked:false,definition:null}};after.locked_fields=[...new Set([...(after.locked_fields??[]),'poster_urls'])];after.provenance={...after.provenance,poster_urls:'manual'}
+      const after=clone(o.before);after.artwork={original:`.kiroku-original-${code}.png`,digest:`mock-${code}`,source_url:'浏览器预览示例原图',crop:clone(crop),phase:{subtitle:false,uncensored:false,cracked:false,ltx:false,leaked:false,definition:null}};after.locked_fields=[...new Set([...(after.locked_fields??[]),'poster_urls'])];after.provenance={...after.provenance,poster_urls:'manual'}
       if(job?.cancelled)throw '已取消'
       revision={token:String(id),root,code,dir:current.dir,before:clone(o.before),after,changes:[]};revisionSettings=clone(settings)
       croppedArtwork={token:String(id),image:canvas.toDataURL('image/jpeg',.92),original:o.image}
@@ -1274,9 +1534,19 @@ export const mockApi: Api = {
       const after = clone(detail.meta), changes: RevisionPreview['changes'] = []
       for (const [field, supplied] of Object.entries(patch)) {
         const value = field === 'actors' && Array.isArray(supplied) ? supplied.map(v => v && typeof v === 'object' ? { ...v, gender: v.gender ?? 'unknown' } : v) : supplied
+        if (field === 'personal') {
+          const record = value as import('../types').PersonalRecord
+          if (typeof record?.watched !== 'boolean' || typeof record.note !== 'string' || [...record.note].length > 4096) throw '观看记录格式错误'
+          if (record.rating !== null && (!Number.isInteger(record.rating) || record.rating < 1 || record.rating > 10)) throw '个人评分必须是 1 到 10 之间的整数'
+          const before = after.personal ?? { watched: false, rating: null, note: '' }
+          if (JSON.stringify(before) !== JSON.stringify(record)) changes.push({field, before, after:clone(record)})
+          if (record.watched || record.note || record.rating) after.personal = clone(record)
+          else delete after.personal
+          continue
+        }
         if (field === 'artwork_phase') {
           const p = value as import('../types').VersionPhase
-          if (!p || ['subtitle','uncensored','cracked','leaked'].some(k=>typeof p[k as keyof typeof p] !== 'boolean') || (p.definition !== null && !['8K','4K','1440p','1080p','720p','480p','HD','SD'].includes(p.definition))) throw '无效版本标记'
+          if (!p || ['subtitle','uncensored','cracked','ltx','leaked'].some(k=>typeof p[k as keyof typeof p] !== 'boolean') || (p.definition !== null && !['8K','4K','1440p','1080p','720p','480p','HD','SD'].includes(p.definition))) throw '无效版本标记'
           if (JSON.stringify(after.artwork_phase) !== JSON.stringify(p)) {
             changes.push({field,before:clone(after.artwork_phase ?? null),after:clone(p)})
             after.artwork_phase=clone(p)
@@ -1358,6 +1628,8 @@ export const mockApi: Api = {
     try {
       if(!codes.length||codes.length>200)throw '请选择 1–200 部影片'
       const captured=clone(settings),items:RevisionPreview[]=[],root=settings.library_root??'/Library',token=String(id)
+      const failures: string[] = []
+      if (edit.kind === 'refresh' && (!edit.fields.length || edit.fields.length > EDITABLE_FIELDS.length || edit.fields.some(k => !EDITABLE_FIELDS.some(f => f.key === k)))) throw '请选择有效的补刮字段'
       let add:string[]=[],remove:string[]=[]
       if(edit.kind==='tags'){
         const clean=(values:string[])=>{if(values.length>50||values.some(v=>!v.trim()||new TextEncoder().encode(v.trim()).length>200||/[\x00-\x1f\x7f]/.test(v.trim())))throw '标签格式无效';return [...new Set(values.map(v=>v.trim()))]}
@@ -1366,9 +1638,57 @@ export const mockApi: Api = {
       }
       for(const code of [...new Set(codes)]) {
         if(job?.cancelled)throw '已取消'
+        if (edit.kind === 'mediaInfo') {
+          const detail = await mockApi.libraryGet(code)
+          if (!detail?.files.length) { failures.push(`${code}：没有可分析的视频文件`); continue }
+          const after = clone(detail.meta), changes: RevisionPreview['changes'] = []
+          after.media_info = Object.fromEntries(detail.files.map((f,i) => [baseName(f.path), {
+            size:f.size, modifiedMs:null, container:'MPEG-4', durationMs:900000, bitRate:Math.round(f.size*8/900),
+            video:[{codec:'AVC', width:i ? 1280 : 1920, height:i ? 720 : 1080, fps:24, bitDepth:8, hdr:null}],
+            audio:[{codec:'AAC', channels:2, sampleRate:48000, language:'en'}],
+            subtitles:[{codec:'Timed Text',language:'zh'}],
+          }]))
+          if (JSON.stringify(after.media_info) !== JSON.stringify(detail.meta.media_info)) {
+            changes.push({field:'media_info',before:Object.keys(detail.meta.media_info??{}).length,after:detail.files.length})
+          }
+          const warnings: string[] = []
+          if (edit.exportNfo) {
+            if (movies.find(m => m.code === code)?.hasStreamDetails) warnings.push('NFO 已有轨道信息，保留原内容')
+            else changes.push({field:'streamdetails',before:null,after:baseName(detail.files[0].path)})
+          }
+          items.push({token,root,dir:detail.dir,code,before:clone(detail.meta),after,changes,warnings})
+          emitMock('batch:edit', {jobId:id, completed:items.length, failed:failures.length,code})
+          continue
+        }
+        if (edit.kind === 'refresh') {
+          try {
+            const detail = await mockApi.libraryGet(code)
+            if (!detail) throw '影片不在媒体库中'
+            const after = clone(detail.meta)
+            const fields = edit.fields.filter(key => !after.locked_fields?.includes(key) && (edit.replace || !hasValue(after[key as keyof Metadata])))
+            if (fields.length) await refreshFields(code, detail, after, { ...edit, fields })
+            const changes: RevisionPreview['changes'] = []
+            const beforeView = projectText(detail.meta).meta
+            const afterView = projectText(after)
+            for (const key of fields) {
+              const before = beforeView[key as keyof Metadata], next = afterView.meta[key as keyof Metadata]
+              if (JSON.stringify(before) !== JSON.stringify(next)) changes.push({ field: key, before, after: next })
+            }
+            items.push({ token, root, dir: detail.dir, code, before: clone(detail.meta), after: changes.length ? after : clone(detail.meta), changes, warnings: afterView.warnings })
+          } catch (e) { failures.push(`${code}：${e}`) }
+          emitMock('batch:edit', { jobId: id, completed: items.length, failed: failures.length, code })
+          continue
+        }
         const detail=await mockApi.libraryGet(code);if(!detail)throw '影片不在媒体库中'
         const after=clone(detail.meta),changes:RevisionPreview['changes']=[]
-        if(edit.kind==='favorite') {if(!!after.favorite!==edit.favorite){changes.push({field:'favorite',before:!!after.favorite,after:edit.favorite});after.favorite=edit.favorite}}
+        if (edit.kind === 'watched') {
+          const before = !!after.personal?.watched
+          if (before !== edit.watched) {
+            changes.push({ field:'watched', before, after:edit.watched })
+            after.personal = { rating:null, note:'', ...after.personal, watched:edit.watched }
+            if (!edit.watched && !after.personal.rating && !after.personal.note) delete after.personal
+          }
+        } else if(edit.kind==='favorite') {if(!!after.favorite!==edit.favorite){changes.push({field:'favorite',before:!!after.favorite,after:edit.favorite});after.favorite=edit.favorite}}
         else {
           const tags=after.tags.filter(v=>!remove.includes(v));for(const value of add)if(!tags.includes(value))tags.push(value)
           if(JSON.stringify(tags)!==JSON.stringify(after.tags)){changes.push({field:'tags',before:[...after.tags],after:tags});after.tags=tags;after.locked_fields=[...new Set([...(after.locked_fields??[]),'tags'])];after.provenance={...after.provenance,tags:'manual'};if(after.name_projection)delete after.name_projection.tags}
@@ -1377,7 +1697,8 @@ export const mockApi: Api = {
       }
       if(job?.cancelled)throw '已取消'
       if(JSON.stringify(settings)!==JSON.stringify(captured))throw '设置已变化，请重新预览'
-      editSettings=captured;editBatch={token,root,items};return {token,root,items:items.map(({code,changes,warnings})=>({code,changes:clone(changes),warnings:clone(warnings)}))}
+      editSettings=captured;editBatch={token,root,items};return {token,root,failures,items:items.map(({code,changes,warnings,after})=>({code,changes:clone(changes),warnings:clone(warnings),
+        ...(edit.kind === 'mediaInfo' ? {mediaInfo:clone(after.media_info)} : {})}))}
     }finally{end()}
   },
   async batchEditApply(token,root,requestId){
@@ -1459,7 +1780,6 @@ export const mockApi: Api = {
     if(avatarBatch?.token===token)avatarBatch=null
   },
   async templatePreview(directory,file) {
-    const {previewTemplate}=await import('../template-preview')
     return previewTemplate(directory,file)
   },
   async batchEditDiscard(token) {
@@ -1548,31 +1868,7 @@ export const mockApi: Api = {
         Object.assign(after,projectNames(after,settings.name_rules,[update.field]).metadata)
         after.locked_fields=[...new Set([...(after.locked_fields??[]),update.field])]
       } else {
-        if (update.fields.some(f=>!EDITABLE_FIELDS.some(e=>e.key===f))) throw '不可更新字段'
-        if (!route.length) throw '该内容类型没有可用的数据源'
-        const movie=movies.find(m=>m.code===code)!
-        // Deterministic fixture source values, independent from manual library edits.
-        const {raw_sources: _previousSnapshots, ...baseFields}=clone(detail.meta)
-        const raw={...baseFields, title:`${code} 原站标题`, plot:`${code} 原站简介`, studio:movie.studio}
-        const snapshots={...after.raw_sources}
-        for (const cfg of settings.sources.filter(s=>route.includes(s.id))) {
-          if (update.force || !snapshots[cfg.id] || snapshots[cfg.id].cache_identity!==await identity(cfg.base,cfg.cookie,settings.proxy,effectiveApi(cfg))) snapshots[cfg.id]=await sourceSnapshot(code,contentType,cfg,settings.proxy,raw)
-        }
-        after.raw_sources=snapshots
-        const adopted:string[]=[]
-        for (const field of update.fields) {
-          const chain=[...new Set([...(settings.field_priority[field]??[]).filter(s=>route.includes(s)),...route])].filter(s=>!settings.field_blacklist[field]?.includes(s))
-          const site=chain.find(s=>nonempty(snapshots[s]?.fields[field as keyof Metadata]))
-          if (!site) continue
-          const value=snapshots[site].fields[field as keyof Metadata], old=after[field as keyof Metadata]
-          if (after.locked_fields?.includes(field) || !nonempty(value) || (!update.replace && nonempty(old))) continue
-          adopted.push(field)
-          if(after.name_projection)delete after.name_projection[field]
-          Object.assign(after,{[field]:clone(value)});invalidateText(after,field); after.provenance={...after.provenance,[field]:site};recoverText(after)
-          if(snapshots[site].fields.source_url)after.source_urls={...after.source_urls,[site]:publicUrl(snapshots[site].fields.source_url!)}
-          else delete after.source_urls[site]
-        }
-        Object.assign(after,projectNames(after,settings.name_rules,adopted).metadata)
+        await refreshFields(code, detail, after, update)
       }
       for (const field of EDITABLE_FIELDS.map(f=>f.key)) {
         const old=projectText(detail.meta).meta[field as keyof Metadata], value=projectText(after).meta[field as keyof Metadata]
@@ -1721,6 +2017,7 @@ export const mockApi: Api = {
       contentTypes: [...types].sort((a, b) => b[1] - a[1]),
       tags: count('tag'), actors: count('actor'), studios: count('studio'), series: count('series'), badges: count('badge'),
       favorites: movies.filter((m) => m.favorite).length,
+      resolutions: count('resolution'), videoCodecs: count('videoCodec'), audioCodecs: count('audioCodec'), subtitleTracks: count('subtitleTrack'),
     }
   },
 

@@ -186,6 +186,31 @@ pub fn usable_partial(fields: &PartialMetadata) -> bool {
         .unwrap_or(false)
 }
 
+/// Per-library viewing record. Never a source field or a value for NFO export.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonalRecord {
+    pub watched: bool,
+    pub rating: Option<u8>,
+    pub note: String,
+}
+
+impl PersonalRecord {
+    pub fn is_empty(&self) -> bool {
+        !self.watched && self.rating.is_none() && self.note.is_empty()
+    }
+
+    pub fn validate(&self) -> std::io::Result<()> {
+        if self.rating.is_some_and(|n| !(1..=10).contains(&n)) {
+            return Err(std::io::Error::other("个人评分必须是 1 到 10 之间的整数"));
+        }
+        if self.note.chars().count() > 4096 {
+            return Err(std::io::Error::other("个人备注最多 4096 个字符"));
+        }
+        Ok(())
+    }
+}
+
 /// 聚合后的最终元数据。
 /// `fields` 中:标量字段为链上第一个非空值;poster/thumb/trailer 为沿链拼接去重;
 /// `extrafanart`/`score`/`external_id`/`source_url` 不在 `fields` 内聚合,见下方专用字段。
@@ -227,6 +252,11 @@ pub struct Metadata {
     /// 用户收藏;只存 sidecar,未收藏时不写出
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
+    #[serde(default, skip_serializing_if = "PersonalRecord::is_empty")]
+    pub personal: PersonalRecord,
+    /// Explicitly analyzed files, keyed by the video's basename within this movie.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub media_info: BTreeMap<String, crate::media_info::MediaInfo>,
     /// 本次刮削的提示(如来源结果不一致),只随刮削事件展示,不落盘
     #[serde(skip)]
     pub scrape_notes: Vec<String>,

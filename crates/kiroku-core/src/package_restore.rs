@@ -35,6 +35,7 @@ pub struct Rules {
     pub actors: Rule,
     pub metadata: Rule,
     pub favorite: Rule,
+    pub personal: Rule,
     pub poster: Rule,
     pub fanart: Rule,
     pub avatars: Rule,
@@ -208,6 +209,10 @@ fn merge(
     out.fields = serde_json::from_value(fields)?;
     if sidecar && rules.favorite.take(!before.favorite) {
         out.favorite = src.favorite;
+    }
+    if sidecar && !src.personal.is_empty() && rules.personal.take(before.personal.is_empty()) {
+        src.personal.validate()?;
+        out.personal = src.personal.clone();
     }
     if rules.metadata.take(before.scores.is_empty())
         && !src.scores.is_empty()

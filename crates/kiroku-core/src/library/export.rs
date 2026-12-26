@@ -27,6 +27,8 @@ pub enum CsvColumn {
     Score,
     Parts,
     Favorite,
+    Watched,
+    PersonalRating,
     Tags,
     Paths,
 }
@@ -40,6 +42,8 @@ impl CsvColumn {
             Self::Score => "评分",
             Self::Parts => "分片数",
             Self::Favorite => "收藏",
+            Self::Watched => "观看状态",
+            Self::PersonalRating => "个人评分",
             Self::Tags => "标签",
             Self::Paths => "文件路径",
         }
@@ -159,6 +163,8 @@ impl Library {
                                 .unwrap_or_default(),
                             Parts => card.parts.to_string(),
                             Favorite => if card.favorite { "是" } else { "否" }.into(),
+                            Watched => if card.watched { "已看" } else { "未看" }.into(),
+                            PersonalRating => card.personal_rating.map(|n| n.to_string()).unwrap_or_default(),
                             Tags => tags.clone(),
                             Paths => paths.clone(),
                         })

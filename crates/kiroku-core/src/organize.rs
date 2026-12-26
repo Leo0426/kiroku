@@ -185,8 +185,9 @@ pub fn plan_with(src: &Path, code: &Code, meta: &Metadata, root: &Path, dir_tpl:
 }
 
 /// Final concrete names, including every discovered subtitle suffix in the common stem budget.
-pub(crate) fn preview_paths_with_subtitles(src: &Path, code: &Code, meta: &Metadata, dir_tpl: &str, opts: &PlanOpts, companions: &[subtitle::Sibling]) -> Result<(String,String,Vec<String>),String> {
-    let ctx=template::Ctx::with_source(meta,Some(code),src);
+pub(crate) fn preview_paths_with_subtitles(src: &Path, code: &Code, meta: &Metadata, dir_tpl: &str, opts: &PlanOpts, companions: &[subtitle::Sibling], measured: Option<&crate::media_info::MediaInfo>) -> Result<(String,String,Vec<String>),String> {
+    let mut ctx=template::Ctx::with_source(meta,Some(code),src);
+    if let Some(info) = measured { ctx.streams = info.into(); }
     let ext=src.extension().and_then(|e|e.to_str()).unwrap_or("mp4");
     let suffix_bytes=companions.iter().map(|s|s.suffix.len()).max().unwrap_or(0).max(ext.len()+1).max("-fanart.jpeg".len());
     let file_tpl=if opts.plex_naming {template::PLEX_FILE_TEMPLATE} else if opts.file_template.trim().is_empty(){template::DEFAULT_FILE_TEMPLATE}else{&opts.file_template};
@@ -202,8 +203,14 @@ pub fn plan_with_phase(src: &Path, code: &Code, meta: &Metadata, root: &Path, di
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_with_subtitles(src: &Path, code: &Code, meta: &Metadata, root: &Path, dir_tpl: &str, with_meta: bool, opts: &PlanOpts, phase: &Phase, companions: &[subtitle::Sibling]) -> Plan {
+    let info = src.file_name().and_then(|s|s.to_str()).and_then(|name|meta.media_info.get(name));
+    let Ok((directory,new_stem,_))=preview_paths_with_subtitles(src,code,meta,dir_tpl,opts,companions,info) else {return Plan{ops:vec![]};};
+    plan_at_paths(src, meta, root, with_meta, opts, phase, companions, (directory, new_stem))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_at_paths(src: &Path, meta: &Metadata, root: &Path, with_meta: bool, opts: &PlanOpts, phase: &Phase, companions: &[subtitle::Sibling], (directory,new_stem):(String,String)) -> Plan {
     let ext = src.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
-    let Ok((directory,new_stem,_))=preview_paths_with_subtitles(src,code,meta,dir_tpl,opts,companions) else {return Plan{ops:vec![]};};
     let directory=crate::nas_ops::local_name(root,directory);
     let new_stem=crate::nas_ops::local_name(root,new_stem);
     let suffix_bytes=companions.iter().map(|s|s.suffix.len()).max().unwrap_or(0).max(ext.len()+1).max("-fanart.jpeg".len());
@@ -787,6 +794,34 @@ mod tests {
         assert_eq!(serde_json::from_str::<Op>(&serde_json::to_string(&op).unwrap()).unwrap(), op);
         let old: Op = serde_json::from_str(r#"{"Download":{"url":"u","path":"/p","crop":"PosterRight"}}"#).unwrap();
         assert!(matches!(old, Op::Download { stamp: None, .. }));
+    }
+
+    #[test]
+    fn ltx_import_writes_its_own_version_and_poster_and_rolls_back() {
+        let t = tempfile::tempdir().unwrap();
+        let src = t.path().join("abc123-ltx.mp4");
+        fs::write(&src, b"video").unwrap();
+        let root = t.path().join("library");
+        let code = parse_code(&src.to_string_lossy()).unwrap();
+        let mut m = meta();
+        m.fields.poster_urls = vec!["https://example.invalid/poster.jpg".into()];
+        let mut opts = PlanOpts::default();
+        opts.badges.enabled = true;
+        let plan = plan_with(&src, &code, &m, &root, "{code}", true, opts);
+        let result = execute(&plan, &mut |_| Ok(png(400, 600, |_| [10, 10, 10])), &|| false);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        let dir = root.join("ABC-123");
+        assert!(dir.join("ABC-123-LTX.mp4").is_file());
+        let nfo = fs::read_to_string(dir.join("ABC-123-LTX.nfo")).unwrap();
+        assert!(nfo.contains("<tag>版本：LTX</tag>") && !nfo.contains("版本：破解"));
+        let meta: Metadata = serde_json::from_slice(&fs::read(dir.join(SIDECAR)).unwrap()).unwrap();
+        let phase = meta.artwork_phase.unwrap();
+        assert!(phase.ltx && !phase.cracked && !phase.subtitle);
+        let poster = image::open(dir.join("ABC-123-LTX-poster.jpg")).unwrap().to_rgb8();
+        let teal = poster.enumerate_pixels().filter(|(x, y, p)| *x < 130 && *y < 90 && p[0] < 60 && p[1] > 75 && p[2] > 100);
+        assert!(teal.count() > 500);
+        assert!(rollback(&result.done, Some(&root)).is_empty());
+        assert_eq!(fs::read(src).unwrap(), b"video");
     }
 
     #[test]

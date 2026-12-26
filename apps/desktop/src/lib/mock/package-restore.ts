@@ -28,6 +28,7 @@ function prepare(before: MovieDetail, pkg: MockPackage, movie: PackageMovie,rule
       if(importedLock&&eq(Reflect.get(after,field),value)&&!after.locked_fields?.includes(field)) (after.locked_fields??=[]).push(field)
     }
     if(sidecar&&take(rules.favorite,!before.favorite)&&!!src.favorite!==before.favorite)after.favorite=!!src.favorite
+    if(sidecar && src.personal && take(rules.personal,!before.meta.personal)) after.personal=structuredClone(src.personal)
     if(take(rules.metadata,!before.meta.scores.length)&&src.scores.length)after.scores=structuredClone(src.scores)
     if(sidecar&&src.text_versions&&take(rules.metadata,!before.meta.text_versions))after.text_versions=structuredClone(src.text_versions)
   }

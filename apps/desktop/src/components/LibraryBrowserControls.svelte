@@ -2,7 +2,7 @@
   import { onMount, tick } from 'svelte'
   import { app } from '../lib/state.svelte'
   import { cleanQuery, filterCount, rememberSearch, type BrowserState } from '../lib/library-browser'
-  import { CONTENT_TYPE_LABEL, FACET_LABEL, badgeLabel, type Facets, type FacetKind, type Query } from '../lib/types'
+  import { CONTENT_TYPE_LABEL, MISSING_LABEL, FACET_LABEL, badgeLabel, type Facets, type FacetKind, type Query } from '../lib/types'
   import Icon from './Icon.svelte'
 
   let { value = $bindable(), facets, searchEl = $bindable(), onclear, onclearsearch, onrandom, randomBusy, randomDisabled, onexport, exporting, exportProgress, onstop }: {
@@ -16,11 +16,17 @@
   let name = $state('')
   let savedId = $state('')
   let filterButton: HTMLButtonElement
-  const groups = [{ kind: 'actor', key: 'actors' }, { kind: 'tag', key: 'tags' }, { kind: 'studio', key: 'studios' }, { kind: 'series', key: 'series' }, { kind: 'badge', key: 'badges' }] as const
+  const groups = [{ kind: 'actor', key: 'actors' }, { kind: 'tag', key: 'tags' }, { kind: 'studio', key: 'studios' }, { kind: 'series', key: 'series' }, { kind: 'badge', key: 'badges' },
+    { kind: 'resolution', key: 'resolutions' }, { kind: 'videoCodec', key: 'videoCodecs' },
+    { kind: 'audioCodec', key: 'audioCodecs' }, { kind: 'subtitleTrack', key: 'subtitleTracks' }] as const
   const filters = $derived(value.query.filters ?? [])
   const conditionCount = $derived(filterCount(value.query))
   const direction = $derived(value.query.sort === 'title' ? (value.query.reverse ? '标题降序' : '标题升序') : value.query.sort === 'year' ? (value.query.reverse ? '年份从旧到新' : '年份从新到旧') : value.query.sort === 'score' ? (value.query.reverse ? '评分从低到高' : '评分从高到低') : value.query.reverse ? '最早入库优先' : '最近入库优先')
   function patch(q: Partial<Query>) { value.query = { ...value.query, ...q }; value.scroll = 0 }
+  function selectOne(kind: FacetKind, entry: string) {
+    const others = filters.filter(f => f.kind !== kind)
+    patch({ filters: entry ? [...others, { kind, value: entry }] : others })
+  }
   function add(kind: FacetKind, entry: string) {
     if (entry && !filters.some(f => f.kind === kind && f.value === entry)) patch({ filters: [...filters, { kind, value: entry }] })
   }
@@ -107,9 +113,23 @@
       <label class="filter-field"><span>内容类型</span><select class="input" aria-label="内容类型" value={value.query.contentType ?? ''} onchange={e => patch({ contentType: e.currentTarget.value })}><option value="">全部类型</option>{#each facets?.contentTypes ?? [] as [k, n]}<option value={k}>{CONTENT_TYPE_LABEL[k] ?? k} · {n}</option>{/each}</select></label>
       <label class="filter-field"><span>年份</span><select class="input" aria-label="年份" value={value.query.year ?? ''} onchange={e => patch({ year: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })}><option value="">全部年份</option>{#each facets?.years ?? [] as [y, n]}<option value={y}>{y} · {n}</option>{/each}</select></label>
       <label class="filter-field"><span>最低评分</span><select class="input" aria-label="最低评分" value={value.query.minScore ?? ''} onchange={e => patch({ minScore: e.currentTarget.value ? Number(e.currentTarget.value) : undefined })}><option value="">全部评分</option>{#each [50, 60, 70, 80, 90] as n}<option value={n}>{n / 10} 分及以上</option>{/each}</select></label>
-      <label class="filter-field"><span>资料完整性</span><select class="input" aria-label="资料完整性" title="按媒体库索引筛选；实时磁盘检查请使用文件健康工具" value={value.query.missing ?? ''} onchange={e => patch({ missing: (e.currentTarget.value || undefined) as Query['missing'] })}><option value="">全部资料</option><option value="poster">缺少海报</option><option value="score">缺少评分</option><option value="year">缺少年份</option></select></label>
+      <label class="filter-field"><span>观看状态</span>
+        <select class="input" aria-label="观看状态" value={filters.find(f=>f.kind==='watched')?.value ?? ''} onchange={e => selectOne('watched',e.currentTarget.value)}>
+          <option value="">全部影片</option><option value="yes">已看</option><option value="no">未看</option>
+        </select>
+      </label>
+      <label class="filter-field"><span>个人评分</span>
+        <select class="input" aria-label="个人评分" value={filters.find(f=>f.kind==='personalRating')?.value ?? ''} onchange={e => selectOne('personalRating',e.currentTarget.value)}>
+          <option value="">不限评分</option>{#each [10,9,8,7,6,5,4,3,2,1] as n}<option value={String(n)}>{n} 分</option>{/each}
+        </select>
+      </label>
+      <label class="filter-field"><span>资料完整性</span><select class="input" aria-label="资料完整性" title="按媒体库索引筛选；实时磁盘检查请使用文件健康工具" value={value.query.missing ?? ''} onchange={e => patch({ missing: (e.currentTarget.value || undefined) as Query['missing'] })}><option value="">全部资料</option>{#each Object.entries(MISSING_LABEL) as [kind, label]}<option value={kind}>{label}</option>{/each}</select></label>
 
-      {#each groups as g}{#if facets?.[g.key].length}<label class="filter-field"><span>{FACET_LABEL[g.kind]}</span><select class="input" aria-label="按{FACET_LABEL[g.kind]}筛选" value="" onchange={e => { add(g.kind, e.currentTarget.value); e.currentTarget.value = '' }}><option value="">选择{FACET_LABEL[g.kind]}…</option>{#each facets?.[g.key] ?? [] as [v, n]}<option value={v} disabled={filters.some(f => f.kind === g.kind && f.value === v)}>{g.kind === 'badge' ? badgeLabel(v) : v} · {n}</option>{/each}</select></label>{/if}{/each}
+      {#each groups as g}{#if facets?.[g.key]?.length}<label class="filter-field"><span>{FACET_LABEL[g.kind]}</span><select class="input" aria-label="按{FACET_LABEL[g.kind]}筛选" value="" onchange={e => { add(g.kind, e.currentTarget.value); e.currentTarget.value = '' }}><option value="">选择{FACET_LABEL[g.kind]}…</option>{#each facets?.[g.key] ?? [] as [v, n]}<option value={v} disabled={filters.some(f => f.kind === g.kind && f.value === v)}>{g.kind === 'badge' ? badgeLabel(v) : g.kind === 'subtitleTrack' && v === 'und' ? '语言未知' : v} · {n}</option>{/each}</select></label>{/if}{/each}
+      <label class="switch inline" title="同一编号的相同分片有多个视频，单纯分片不计入">
+        <input class="checkbox" type="checkbox" checked={filters.some(f => f.kind === 'multiVersion')} onchange={e => selectOne('multiVersion', e.currentTarget.checked ? 'yes' : '')} />
+        <span>仅看多版本</span>
+      </label>
       <label class="switch inline"><input class="checkbox" type="checkbox" checked={filters.some(f => f.kind === 'favorite')} onchange={e => e.currentTarget.checked ? add('favorite', 'yes') : patch({ filters: filters.filter(f => f.kind !== 'favorite') })}/><span>只看收藏 · {facets?.favorites ?? 0}</span></label>
     </div>
   {/if}
@@ -122,11 +142,11 @@
       {#if value.query.year}{@render condition(`${value.query.year} 年`, `${value.query.year} 年`, () => ({ year: undefined }))}{/if}
       {#if value.query.minScore !== undefined}{@render condition(`${value.query.minScore / 10} 分及以上`, `${value.query.minScore / 10} 分及以上`, () => ({ minScore: undefined }))}{/if}
       {#if value.query.missing}
-        {@const text = `缺少${{ poster: '海报', score: '评分', year: '年份' }[value.query.missing]}`}
+        {@const text = MISSING_LABEL[value.query.missing]}
         {@render condition(text, text, () => ({ missing: undefined }))}
       {/if}
       {#each filters as f}
-        {@const text = f.kind === 'badge' ? badgeLabel(f.value) : f.kind === 'favorite' ? '是' : f.value}
+        {@const text = f.kind === 'badge' ? badgeLabel(f.value) : ['favorite', 'multiVersion'].includes(f.kind) ? '是' : f.kind === 'watched' ? (f.value === 'yes' ? '已看' : '未看') : f.value}
         {@render condition(f.kind === 'favorite' ? '只看收藏' : `${FACET_LABEL[f.kind]}：${text}`, `${FACET_LABEL[f.kind]} ${text}`, () => ({ filters: filters.filter(x => x !== f) }))}
       {/each}
       <button class="btn sm ghost" onclick={onclear}>清空筛选</button>

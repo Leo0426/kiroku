@@ -1,4 +1,5 @@
 //! Read-only disk and SQLite cache diagnostics. A report never repairs or deletes.
+mod duplicates;
 use crate::{append, library::Library, pipeline::VIDEO_EXT};
 use serde::Serialize;
 use std::{
@@ -17,6 +18,8 @@ pub struct HealthIssue {
     pub dir: PathBuf,
     pub code: Option<String>,
     pub path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related: Option<PathBuf>,
     pub message: String,
     pub action: String,
 }
@@ -49,6 +52,7 @@ fn add(
         dir: dir.into(),
         code: code.map(String::from),
         path: path.into(),
+        related: None,
         message: message.into(),
         action: action.into(),
     })
@@ -98,6 +102,25 @@ pub fn scan(
     cancel: &CancellationToken,
     on_progress: &dyn Fn(usize),
 ) -> io::Result<HealthReport> {
+    scan_inner(root, cancel, on_progress, None)
+}
+
+/// Also compare the contents of distinct regular video files with equal lengths.
+pub fn scan_with_duplicates(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_progress: &dyn Fn(usize),
+    on_bytes: &dyn Fn(u64,u64),
+) -> io::Result<HealthReport> {
+    scan_inner(root, cancel, on_progress, Some(on_bytes))
+}
+
+fn scan_inner(
+    root: &Path,
+    cancel: &CancellationToken,
+    on_progress: &dyn Fn(usize),
+    on_bytes: Option<&dyn Fn(u64,u64)>,
+) -> io::Result<HealthReport> {
     let root = root.canonicalize()?;
     fs::read_dir(&root)?;
     let mut r = HealthReport {
@@ -110,6 +133,7 @@ pub fn scan(
         cancelled: false,
         issues: vec![],
     };
+    let mut candidates = Vec::new();
     let mut disk: HashMap<PathBuf, (String, HashSet<PathBuf>, String)> = HashMap::new();
     for e in WalkDir::new(&root)
         .follow_links(false)
@@ -172,6 +196,9 @@ pub fn scan(
         on_progress(r.scanned);
         let meta = append::read_meta(dir).ok();
         let code = meta.as_ref().map(|m| m.code.clone());
+        if on_bytes.is_some() {
+            candidates.extend(videos.iter().map(|file| (file.clone(),code.clone())));
+        }
         if side.exists() {
             if append::confined_path(&root, &side).is_err()
                 || append::regular(&side).is_err()
@@ -335,6 +362,14 @@ pub fn scan(
     if cancel.is_cancelled() {
         r.cancelled = true;
         return Ok(r);
+    }
+    duplicates::check_codes(&mut r, disk.iter().map(|(dir, (code, ..))| (dir, code.as_str())));
+    if let Some(progress) = on_bytes {
+        duplicates::compare(&mut r, candidates, cancel, progress);
+        if cancel.is_cancelled() {
+            r.cancelled = true;
+            return Ok(r);
+        }
     }
     let db = Library::db_path(&root);
     if !db.exists() {

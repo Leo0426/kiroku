@@ -228,7 +228,7 @@ async fn legacy_root_nfo_repair_executes_and_undo_preserves_video_without_sideca
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 2048];
-        stream.read(&mut request).unwrap();
+        assert!(stream.read(&mut request).unwrap() > 0, "missing artwork request");
         let bytes = png();
         write!(
             stream,
@@ -341,7 +341,7 @@ async fn retry_import_repair_edit_lock_cache_crop_reverse_undo_reindex() {
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut request = [0; 2048];
-        stream.read(&mut request).unwrap();
+        assert!(stream.read(&mut request).unwrap() > 0, "missing artwork request");
         let bytes = png();
         write!(
             stream,

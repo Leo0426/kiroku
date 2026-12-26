@@ -4,7 +4,7 @@
   import Icon from './Icon.svelte'
 
   /** 刮削时实时出现的结果卡:横版封面只露出右侧(正面)部分,像海报 */
-  let { code, p, note, onrefresh, busy = false }: { code: string; p: Preview; note?: string; onrefresh?: () => void; busy?: boolean } = $props()
+  let { code, p, note, onedit, onrefresh, busy = false }: { code: string; p: Preview; note?: string; onedit?: () => void; onrefresh?: () => void; busy?: boolean } = $props()
   let loaded = $state(false)
   let failed = $state(false)
   $effect(() => { p.cover; loaded = false; failed = false })
@@ -33,6 +33,7 @@
     <p class="src">{p.sources.map((s) => SOURCE_NAMES[s] ?? s).join(' · ')}</p>
     {#if p.localAssets}<p title={p.localAssets}>{p.localAssets}</p>{/if}
     {#if note && note !== p.localAssets}<p title={note}>{note}</p>{/if}
+    {#if onedit}<button class="btn sm ghost" type="button" aria-label={`编辑资料 ${code}`} disabled={busy} onclick={onedit}>编辑资料</button>{/if}
     {#if onrefresh}<button class="btn sm ghost" type="button" aria-label={`重新抓取 ${code}`} disabled={busy} onclick={onrefresh}>重新抓取</button>{/if}
   </div>
 </article>

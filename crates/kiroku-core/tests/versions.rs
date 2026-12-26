@@ -56,6 +56,24 @@ fn labels_combine_phases_and_fall_back_to_numbered_versions() {
 }
 
 #[test]
+fn ltx_and_cracked_versions_keep_distinct_labels_on_rescan() {
+    use kiroku_core::code::{parse_code, Mosaic};
+    for (existing, incoming, label, expected) in [
+        ("ABC-123-U", "ABC-123-LTX", "LTX", Mosaic::Ltx),
+        ("ABC-123", "ABC-123-LTX-C-4K", "4K 中字 LTX", Mosaic::Ltx),
+        ("ABC-123-LTX", "ABC-123-U", "破解", Mosaic::Cracked),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let (root, _) = library(t.path(), &[(&format!("{existing}.mp4"), b"original")]);
+        let input = t.path().join(format!("{incoming}.mp4"));
+        fs::write(&input, b"another version").unwrap();
+        let p = append::preview(&root, "ABC-123", &[input], None).unwrap();
+        assert_eq!(targets(&p), [format!("{existing} - {label}.mp4")]);
+        assert_eq!(parse_code(&targets(&p)[0]).unwrap().mosaic, Some(expected));
+    }
+}
+
+#[test]
 fn bytes_identical_to_any_existing_version_are_skipped() {
     let t = tempfile::tempdir().unwrap();
     let (root, _) = library(t.path(), &[("ABC-123.mp4", b"original"), ("ABC-123 - 中字.mp4", b"subtitled")]);
@@ -64,6 +82,22 @@ fn bytes_identical_to_any_existing_version_are_skipped() {
     let p = append::preview(&root, "ABC-123", &[input.clone()], None).unwrap();
     assert!(p.ops.is_empty() && p.conflicts.is_empty(), "{:?} {:?}", p.ops, p.conflicts);
     assert_eq!(p.skipped.len(), 1);
+}
+
+#[test]
+fn appending_a_new_part_does_not_inherit_or_drop_ltx() {
+    for (anchor, incoming) in [
+        ("ABC-123-CD1-U.mp4", "ABC-123-CD2-LTX.mp4"),
+        ("ABC-123-CD1-LTX.mp4", "ABC-123-CD2-U.mp4"),
+        ("ABC-123-CD1-LTX.mp4", "ABC-123-CD2-LTX-C.mp4"),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let (root, _) = library(t.path(), &[(anchor, b"one")]);
+        let input = t.path().join(incoming);
+        fs::write(&input, b"two").unwrap();
+        let preview = append::preview(&root, "ABC-123", &[input], None).unwrap();
+        assert_eq!(targets(&preview), [incoming]);
+    }
 }
 
 #[test]
@@ -96,4 +130,42 @@ fn import_plans_new_versions_unselected_with_a_notice() {
     assert_eq!(p.to, dir.join("ABC-123 - 中字.mp4"));
     assert!(p.notices.iter().any(|n| n.contains("新版本")), "{:?}", p.notices);
     assert!(matches!(&p.ops[..], [Op::MoveFile { .. }]));
+}
+
+#[test]
+fn appended_ltx_with_subtitles_is_queryable_by_both_badges_until_rollback() {
+    use kiroku_core::library::{FacetFilter, FacetKind, Library, Query};
+    let temp = tempfile::tempdir().unwrap();
+    let (root, dir) = library(temp.path(), &[("ABC-123.mp4", b"first edition")]);
+    // Use the same root spelling as the canonical target returned by append.
+    let root = root.canonicalize().unwrap();
+    let index = Library::open(&root).unwrap();
+    assert_eq!(index.reindex_dir(&dir).unwrap().as_deref(), Some("ABC-123"));
+    let query = Query {
+        filters: vec![
+            FacetFilter { kind: FacetKind::Badge, value: "ltx".into() },
+            FacetFilter { kind: FacetKind::Badge, value: "subtitle".into() },
+            FacetFilter { kind: FacetKind::MultiVersion, value: "yes".into() },
+        ],
+        ..Default::default()
+    };
+    let source = temp.path().join("ABC-123-LTX-C.mkv");
+    fs::write(&source, b"second edition").unwrap();
+    let preview = append::preview(&root, "ABC-123", std::slice::from_ref(&source), None).unwrap();
+    assert_eq!(targets(&preview), ["ABC-123 - 中字 LTX.mkv"]);
+    assert_eq!(index.list(&query).unwrap().total, 0);
+    let result = append::apply(&preview, &CancellationToken::new()).unwrap();
+    assert!(result.failed.is_empty());
+    assert_eq!(index.reindex_dir(&dir).unwrap().as_deref(), Some("ABC-123"));
+    assert_eq!(index.list(&query).unwrap().total, 1);
+    assert_eq!(index.get("ABC-123").unwrap().unwrap().files.len(), 2);
+    let path = root.join(".kiroku").join(format!("journal-{}.json", result.journal_id));
+    assert!(Journal::load(&path).unwrap().rollback().is_empty());
+    assert!(!dir.join("ABC-123 - 中字 LTX.mkv").exists());
+    assert!(source.exists());
+    assert_eq!(index.reindex_dir(&dir).unwrap().as_deref(), Some("ABC-123"));
+    assert_eq!(index.list(&query).unwrap().total, 0);
+    assert_eq!(index.get("ABC-123").unwrap().unwrap().files.len(), 1);
+    assert_eq!(fs::read(source).unwrap(), b"second edition");
+    assert_eq!(fs::read(dir.join("ABC-123.mp4")).unwrap(), b"first edition");
 }

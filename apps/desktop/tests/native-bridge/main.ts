@@ -1,3 +1,4 @@
+import { runMediaWorkflow } from './media-workflow'
 import {runResume} from './resume'
 import { invoke } from '@tauri-apps/api/core'
 import { listen as nativeListen } from '@tauri-apps/api/event'
@@ -125,6 +126,7 @@ async function run() {
   await runImportUi(passed)
   await runRebuildChecks(passed)
   await runResume(passed)
+  await runMediaWorkflow(passed)
   stopAcquired()
   stopAnnounced()
 }

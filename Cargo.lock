@@ -2360,6 +2360,7 @@ dependencies = [
  "quick-xml 0.37.5",
  "regex",
  "reqwest 0.12.28",
+ "revelo",
  "rusqlite",
  "rustls",
  "same-file",
@@ -3689,6 +3690,121 @@ dependencies = [
  "wasm-streams",
  "web-sys",
 ]
+
+[[package]]
+name = "revelo"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "19b7d18c4164317cec91c6ce1cd2999e6f557fdf30dd35d02a2d7497e4d41190"
+dependencies = [
+ "revelo-core",
+ "revelo-dispatcher",
+ "revelo-parsers-tag",
+]
+
+[[package]]
+name = "revelo-core"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0263ed94d4e8a86e1d26a8ac85237a7b2007b91fa17290c9bad3537fec9075"
+dependencies = [
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-dispatcher"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21888467c1b35eb929298ce7253bb64380a32265d9bfa29a0a0aa0b90415a421"
+dependencies = [
+ "revelo-core",
+ "revelo-parsers-archive",
+ "revelo-parsers-audio",
+ "revelo-parsers-container",
+ "revelo-parsers-image",
+ "revelo-parsers-tag",
+ "revelo-parsers-text",
+ "revelo-parsers-video",
+]
+
+[[package]]
+name = "revelo-parsers-archive"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "071baafa64e6bac7f9e55a8e73ac5ce4d9c52ddda77053d3cc7f37668d8dc7ed"
+dependencies = [
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-audio"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "99bbdd55269d6d5502b9b8cb2e6c896d1152a3277f9f1ef69b5cd0232c9ccb52"
+dependencies = [
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-container"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7aaff730ee6826b142b588a3cca74871530d77c965197a135f2ffc03b6e47980"
+dependencies = [
+ "revelo-core",
+ "revelo-parsers-audio",
+ "revelo-parsers-video",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-image"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43968be33ddb38e3f844e637ad0974718c9a3b8db6460dc84f3a63a1e86b6387"
+dependencies = [
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-tag"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97afa47e78001910dc7a67198e79f15983485532e3551d27737b7fe965888fa4"
+dependencies = [
+ "flate2",
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-text"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e587b0e30f14f21126d0c7d647c5662a908e965475479d922984256707fe8962"
+dependencies = [
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-parsers-video"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2873e12c0578e0ae6f0798dee186ae8fc1513fdf2abcc4eb45fe7724477a7c6"
+dependencies = [
+ "revelo-core",
+ "revelo-util",
+]
+
+[[package]]
+name = "revelo-util"
+version = "0.5.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a6da8edf9209e64241f0a9866fa508032d3ba5c13f6a273c931f3b07295b694"
 
 [[package]]
 name = "rfd"

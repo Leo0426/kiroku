@@ -278,9 +278,27 @@ pub(super) fn filters(q: &super::Query) -> (Vec<String>, Vec<Value>) {
                 MissingField::Poster => "(poster IS NULL OR poster = '')",
                 MissingField::Score => "score IS NULL",
                 MissingField::Year => "year IS NULL",
+                MissingField::Title => "COALESCE(TRIM(title), '') = ''",
+                MissingField::Studio => "COALESCE(TRIM(studio), '') = ''",
+                MissingField::Plot => "COALESCE(TRIM(json_extract(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, '$.plot')), '') = ''",
+                MissingField::Actors => "code NOT IN (SELECT code FROM movie_facet WHERE kind='actor')",
+                MissingField::Tags => "code NOT IN (SELECT code FROM movie_facet WHERE kind='tag')",
+                MissingField::Runtime => "runtime_min IS NULL",
+                MissingField::Fanart => "fanart_version IS NULL",
+                MissingField::MediaInfo => "(SELECT COUNT(*) FROM file WHERE file.code=movie.code) > (SELECT COUNT(*) FROM movie_facet f WHERE f.code=movie.code AND f.kind='mediaFile')",
             }.into());
         }
         for filter in &q.filters {
+            // CD1 + CD2 is one edition. Two files of the same part are alternatives.
+            if filter.kind == super::FacetKind::MultiVersion && filter.value == "yes" {
+                wh.push("code IN (SELECT code FROM file GROUP BY code, COALESCE(part,0) HAVING COUNT(*) > 1)".into());
+                continue;
+            }
+            // Old sidecars and older index rows have no watched facet.
+            if filter.kind == super::FacetKind::Watched && filter.value == "no" {
+                wh.push("code NOT IN (SELECT code FROM movie_facet WHERE kind='watched' AND value='yes')".into());
+                continue;
+            }
             wh.push("code IN (SELECT code FROM movie_facet WHERE kind = ? AND value = ?)".into());
             args.push(Value::Text(filter.kind.as_str().into()));
             args.push(Value::Text(filter.value.clone()));

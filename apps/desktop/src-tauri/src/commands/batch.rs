@@ -5,17 +5,31 @@ pub struct BatchEditItem {
     code: String,
     changes: Vec<kiroku_core::revision::Change>,
     warnings: Vec<String>,
+    #[serde(rename="mediaInfo", skip_serializing_if="Option::is_none")]
+    media_info: Option<std::collections::BTreeMap<String, kiroku_core::media_info::MediaInfo>>,
 }
 #[derive(Serialize)]
 pub struct BatchEditPreview {
     token: String,
     root: String,
     items: Vec<BatchEditItem>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    failures: Vec<String>,
 }
 impl BatchEditPreview {
     fn new(token: String, root: String, previews: &[kiroku_core::revision::Preview]) -> Self {
-        Self { token, root, items: previews.iter().map(|p| BatchEditItem {
-            code: p.code.clone(), changes: p.changes.clone(), warnings: p.warnings.clone(),
+        Self { token, root, failures: vec![], items: previews.iter().map(|p| BatchEditItem {
+            code: p.code.clone(),
+            // A bulk watch toggle never needs to expose notes or ratings.
+            changes: p.changes.iter().map(|c| if c.field == "personal" {
+                kiroku_core::revision::Change {
+                    field: "watched".into(),
+                    before: p.before.personal.watched.into(),
+                    after: p.after.personal.watched.into(),
+                }
+            } else { c.clone() }).collect(),
+            warnings: p.warnings.clone(),
+            media_info: None,
         }).collect() }
     }
 }
@@ -79,18 +93,51 @@ pub async fn batch_edit_preview(
         if codes.is_empty() || codes.len() > 200 {
             return Err("请选择 1–200 部影片".into());
         }
-        for code in codes {
+        let refresh = match &edit {
+            kiroku_core::batch_edit::BatchEdit::Refresh(options) => {
+                options.validate()?;
+                Some((options, scraper(settings.clone())?))
+            }
+            _ => None,
+        };
+        let analyze = matches!(edit, kiroku_core::batch_edit::BatchEdit::MediaInfo { .. });
+        let codes: Vec<_> = codes.into_iter().filter(|code| seen.insert(code.clone())).collect();
+        let mut failures = vec![];
+        for (index, code) in codes.iter().enumerate() {
             if cancel.is_cancelled() {
-                return Err("已取消".into());
+                return Err(format!("预览已停止，已核对 {index} / {} 部，未写入媒体库", codes.len()));
             }
-            if !seen.insert(code.clone()) {
-                continue;
+            guard.verify().map_err(|e| e.to_string())?;
+            let candidate = (|| -> CmdResult<_> {
+                let detail = with_lib(&state, |lib| lib.get(code))?.ok_or("影片不在媒体库中")?;
+                let captured = kiroku_core::revision::capture(&root, Path::new(&detail.dir), code)
+                    .map_err(|e| e.to_string())?;
+                if let kiroku_core::batch_edit::BatchEdit::MediaInfo { export_nfo } = &edit {
+                    return kiroku_core::media_info::analyze(&captured, *export_nfo, &cancel).map_err(|e| e.to_string());
+                }
+                let after = if let Some((options, sc)) = &refresh {
+                    tauri::async_runtime::block_on(options.resolve(sc, &captured.before, &cancel))?
+                } else {
+                    edit.apply_to(&captured.before).map_err(|e| e.to_string())?
+                };
+                if after == captured.before { return Ok(captured); }
+                let preview = captured.prepare_after(after).map_err(|e| e.to_string())?;
+                // A language projection can hide an update. Save only visible changes.
+                Ok(if refresh.is_some() && preview.changes.is_empty() { captured } else { preview })
+            })();
+            if cancel.is_cancelled() {
+                return Err(format!("预览已停止，已核对 {index} / {} 部，未写入媒体库", codes.len()));
             }
-            let detail = with_lib(&state, |lib| lib.get(&code))?.ok_or("影片不在媒体库中")?;
-            let captured = kiroku_core::revision::capture(&root, Path::new(&detail.dir), &code)
-                .map_err(|e| e.to_string())?;
-            let after = edit.apply_to(&captured.before).map_err(|e| e.to_string())?;
-            previews.push(captured.prepare_after(after).map_err(|e| e.to_string())?);
+            match candidate {
+                Ok(preview) => previews.push(preview),
+                Err(error) if analyze || refresh.is_some() => failures.push(format!("{code}：{error}")),
+                Err(error) => return Err(error),
+            }
+            if analyze || refresh.is_some() {
+                emit(&app, "batch:edit", id, serde_json::json!({
+                    "completed": previews.len(), "failed": failures.len(), "code": code,
+                }));
+            }
         }
         let _writer = state
             .settings_writer
@@ -104,7 +151,13 @@ pub async fn batch_edit_preview(
             return Err("已取消".into());
         }
         let token = id.to_string();
-        let response = BatchEditPreview::new(token.clone(), root.to_string_lossy().into_owned(), &previews);
+        let mut response = BatchEditPreview::new(token.clone(), root.to_string_lossy().into_owned(), &previews);
+        response.failures = failures;
+        if analyze {
+            for (item, preview) in response.items.iter_mut().zip(&previews) {
+                item.media_info = Some(preview.after.media_info.clone());
+            }
+        }
         *state.batch_edit.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(crate::state::PendingLanguageExport {
                 token: token.clone(),
@@ -164,15 +217,35 @@ pub(super) fn apply_pending(
 ) -> CmdResult<BatchEditResult> {
   if pending.settings!=state.settings()||Path::new(&root)!=pending.root||state.library_root()!=Some(pending.root.clone()){return Err("媒体库或设置已变化，请重新预览".into());}
   pending.guard.verify().map_err(|e|e.to_string())?;
-  let mut results=vec![];let mut failed=vec![];let mut skipped=vec![];
+  let mut results = vec![];
+  let mut failed = vec![];
+  let mut skipped = vec![];
   for preview in pending.previews {
-   if cancel.is_cancelled(){break;}
-   if preview.before==preview.after && !preview.has_actor_cache() {skipped.push(preview.code);continue;}
-   if let Err(error)=pending.guard.verify(){failed.push(error.to_string());break;}
-   let detail=match with_lib(state,|lib|lib.get(&preview.code)){Ok(Some(detail))=>detail,_=>{failed.push(format!("{}：影片已不在媒体库中",preview.code));continue;}};
-   if Path::new(&detail.dir).canonicalize().ok().as_ref()!=Some(&preview.dir){failed.push(format!("{}：影片目录已变化，请重新预览",preview.code));continue;}
-   match kiroku_core::revision::apply(&preview){Ok(out)=>{let index_error=reindex(app,&[preview.dir]).err();results.push(RevisionResult{job_id:id,root:root.clone(),code:preview.code,journal_id:out.journal.id,error:out.error,index_error});},Err(error)=>failed.push(format!("{}：{error}",preview.code))}
-   emit(app,"batch:edit",id,serde_json::json!({"completed":results.iter().filter(|r|r.error.is_none()).count(),"failed":failed.len()+results.iter().filter(|r|r.error.is_some()).count()}));
+    if cancel.is_cancelled() { break; }
+    if preview.changes.is_empty() && preview.before == preview.after && !preview.has_actor_cache() {
+        skipped.push(preview.code);
+        continue;
+    }
+    let code = preview.code.clone();
+    let saved = (|| -> CmdResult<_> {
+        pending.guard.verify().map_err(|e| e.to_string())?;
+        let detail = with_lib(state, |lib| lib.get(&code))?.ok_or("影片已不在媒体库中")?;
+        if Path::new(&detail.dir).canonicalize().ok().as_ref() != Some(&preview.dir) {
+            return Err("影片目录已变化，请重新预览".into());
+        }
+        let out = kiroku_core::revision::apply(&preview).map_err(|e| e.to_string())?;
+        let index_error = reindex(app, &[preview.dir]).err();
+        Ok(RevisionResult { job_id: id, root: root.clone(), code: code.clone(), journal_id: out.journal.id, error: out.error, index_error })
+    })();
+    match saved {
+        Ok(result) => results.push(result),
+        Err(error) => failed.push(format!("{code}：{error}")),
+    }
+    emit(app, "batch:edit", id, serde_json::json!({
+        "completed": results.iter().filter(|r| r.error.is_none()).count(),
+        "failed": failed.len() + results.iter().filter(|r| r.error.is_some()).count(),
+        "code": code
+    }));
   }
   Ok(BatchEditResult{skipped,job_id:id,results,failed,cancelled:cancel.is_cancelled()})
 }

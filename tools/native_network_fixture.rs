@@ -112,7 +112,7 @@ impl Fixture {
                 let request = String::from_utf8_lossy(&request);
                 let path = request.split_whitespace().nth(1).unwrap();
                 assert!(
-                    ["/NET-101", "/NET-102", "/NET-103", "/avatar.png"].contains(&path),
+                    ["/NET-101", "/NET-102", "/NET-103", "/SMPL-001", "/SMPL-002", "/avatar.png"].contains(&path),
                     "unexpected fixture request: {path}"
                 );
                 worker_state.requests.lock().unwrap().push(path.to_string());
