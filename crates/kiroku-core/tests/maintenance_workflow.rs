@@ -226,6 +226,73 @@ fn substituted_library_cannot_authorize_deleting_identical_generated_data() {
     assert_eq!(*calls.lock().unwrap(),0);assert!(asset.exists());
 }
 #[test]
+fn maintenance_rejects_replaced_root_even_if_the_candidate_is_the_same_hard_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let old = temp.path().join("detached");
+    fs::create_dir(&root).unwrap();
+    let name = ".kiroku-original-unreferenced.png";
+    fs::write(root.join(name), b"sample").unwrap();
+    let plan = maintenance::preview(
+        &root, &temp.path().join("logs"),
+        &RetentionPolicy { history_days: 0, log_days: 0 },
+    ).unwrap();
+    fs::rename(&root, &old).unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::hard_link(old.join(name), root.join(name)).unwrap();
+    let result = maintenance::apply(
+        &plan,
+        &[plan.candidates[0].id.clone()],
+        &|_| panic!("a replacement library must not reach the trash callback"),
+        &CancellationToken::new(),
+    );
+    assert!(result.is_err() || !result.unwrap().skipped.is_empty());
+    assert_eq!(fs::read(root.join(name)).unwrap(), b"sample");
+    assert_eq!(fs::read(old.join(name)).unwrap(), b"sample");
+}
+
+#[test]
+fn maintenance_stops_when_the_log_directory_changes_between_candidates() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let logs = temp.path().join("logs");
+    let old = temp.path().join("detached");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&logs).unwrap();
+    let names = ["kiroku-2000-01-01.log", "kiroku-2000-01-02.log"];
+    for name in names {
+        fs::write(logs.join(name), b"log").unwrap();
+    }
+    let plan = maintenance::preview(
+        &root,
+        &logs,
+        &RetentionPolicy { history_days: 0, log_days: 0 },
+    ).unwrap();
+    let ids: Vec<_> = plan.candidates.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    let result = maintenance::apply(
+        &plan,
+        &ids,
+        &|path| {
+            assert!(!old.exists(), "the second file must be preserved");
+            fs::remove_file(path)?;
+            fs::rename(&logs, &old)?;
+            fs::create_dir(&logs)?;
+            for name in names {
+                if old.join(name).exists() {
+                    fs::hard_link(old.join(name), logs.join(name))?;
+                }
+            }
+            Ok(())
+        },
+        &CancellationToken::new(),
+    ).unwrap();
+    assert_eq!(result.removed, 1);
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(fs::read_dir(&logs).unwrap().count(), 1);
+}
+
+#[test]
 fn zero_day_manual_preview_preserves_active_log_and_active_journal() {
     let t=tempfile::tempdir().unwrap();let root=t.path().join("lib");let logs=t.path().join("logs");fs::create_dir(&root).unwrap();fs::create_dir(&logs).unwrap();
     let today=logs.join(format!("kiroku-{}.log",chrono::Local::now().format("%Y-%m-%d")));

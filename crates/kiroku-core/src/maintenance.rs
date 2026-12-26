@@ -3,6 +3,7 @@ use crate::{
     append,
     journal::{Journal, JournalStatus},
     organize::Op,
+    pipeline::RootGuard,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -50,6 +51,19 @@ pub struct MaintenancePreview {
     pub resource_bytes: u64,
     pub protected_bytes: u64,
     pub scanned_at: u64,
+    #[serde(skip)]
+    root_guard: RootGuard,
+    #[serde(skip)]
+    log_guard: Option<RootGuard>,
+}
+impl MaintenancePreview {
+    fn verify_roots(&self) -> io::Result<()> {
+        self.root_guard.verify()?;
+        if let Some(log_guard) = &self.log_guard {
+            log_guard.verify()?;
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -141,13 +155,18 @@ pub fn preview_cancellable(
 ) -> io::Result<MaintenancePreview> {
     append::check_cancel(cancel)?;
     let root = root.canonicalize()?;
+    let root_guard = RootGuard::capture(&root, false)?;
     fs::read_dir(&root)?;
-    let log_dir = if log_dir.exists() {
-        log_dir.canonicalize()?
+    let (log_dir, log_guard) = if log_dir.try_exists()? {
+        let path = log_dir.canonicalize()?;
+        let guard = RootGuard::capture(&path, false)?;
+        (path, Some(guard))
     } else {
-        std::path::absolute(log_dir)?
+        (std::path::absolute(log_dir)?, None)
     };
     let mut p = MaintenancePreview {
+        root_guard,
+        log_guard,
         root: root.clone(),
         log_dir: log_dir.clone(),
         policy: policy.clone(),
@@ -436,7 +455,7 @@ pub fn preview_cancellable(
             )?);
         }
     }
-    if log_dir.exists() {
+    if p.log_guard.is_some() {
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
         for e in fs::read_dir(&log_dir)? {
             let e = e?;
@@ -476,6 +495,7 @@ pub fn preview_cancellable(
         })
         .sum();
     p.protected_bytes = p.resource_bytes.saturating_sub(p.candidate_bytes);
+    p.verify_roots()?;
     Ok(p)
 }
 pub fn apply(
@@ -490,7 +510,7 @@ pub fn apply(
         failed: vec![],
         cancelled: false,
     };
-    for id in selected {
+    'selected: for id in selected {
         if cancel.is_cancelled() {
             r.cancelled = true;
             break;
@@ -499,6 +519,10 @@ pub fn apply(
             r.skipped.push(format!("未知候选：{id}"));
             continue;
         };
+        if let Err(e) = p.verify_roots() {
+            r.skipped.push(format!("清理目录已变化，请重新预览：{e}"));
+            break;
+        }
         let fresh = match preview_cancellable(&p.root, &p.log_dir, &p.policy, cancel) {
             Ok(p) => p,
             Err(e) => {
@@ -559,6 +583,11 @@ pub fn apply(
             if cancel.is_cancelled() {
                 r.cancelled = true;
                 break;
+            }
+            // A replacement root can expose the same file through a hard link.
+            if let Err(e) = p.verify_roots() {
+                r.skipped.push(format!("清理目录已变化，请重新预览：{e}"));
+                break 'selected;
             }
             match trash(&path) {
                 Ok(()) => r.removed += 1,
