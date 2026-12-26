@@ -422,14 +422,33 @@ pub fn legacy_local_original(root: &Path, dir: &Path, url: &str) -> io::Result<O
 
 /// Rebuild edited version badges from the retained original, in the same undoable revision.
 pub fn revise_phase(preview: Preview, settings: &crate::settings::Settings) -> io::Result<Preview> {
+    revise_phase_with_poster(preview, settings, settings.badges.poster)
+}
+
+/// The import switch controls automatic stamping. A manual edit explicitly
+/// chooses whether this one poster should follow the saved version marks.
+pub fn revise_phase_with_poster(
+    preview: Preview,
+    settings: &crate::settings::Settings,
+    sync_poster: bool,
+) -> io::Result<Preview> {
     let mut preview = preview.for_version_export()?;
+    if !sync_poster {
+        return Ok(preview);
+    }
     let Some(original) = Original::load(preview.clone())? else {
-        preview.warnings.push("版本标记会保存；缺少保留原图，海报未更新。请先通过海报裁剪保留原图，再修改版本标记。".into());
+        preview.warnings.push("缺少保留原图，海报未更新。请先通过海报裁剪保留原图，再勾选「重新写入已有版本标记」。".into());
         return Ok(preview);
     };
     let phase = preview.after.artwork_phase.as_ref().ok_or_else(|| io::Error::other("版本标记不能为空"))?;
-    let stamp = settings.badges.stamping(phase, Some(&crate::badge::user_dir(&crate::settings::Settings::default_path())))
-        .filter(|_| settings.badges.poster);
+    let badges = crate::badge::BadgeCfg { enabled: true, ..settings.badges };
+    let dir = crate::badge::user_dir(&crate::settings::Settings::default_path());
+    let stamp = badges.stamping(phase, Some(&dir));
+    for (kind, stem) in phase.stems() {
+        if badges.corners.get(kind).is_none() {
+            preview.warnings.push(format!("{} 角标已设为不显示。可在「设置 → 封面角标」调整位置。", stem.to_uppercase()));
+        }
+    }
     let path = crate::assets::Paths::for_movie(&preview.dir, &preview.before)?.poster;
     let (expected, current) = revision::snapshot_file(&preview.root, &path)?;
     if expected != original.poster_digest { return Err(io::Error::other("海报已变化，请重新预览")); }
@@ -451,6 +470,12 @@ pub fn revise_phase(preview: Preview, settings: &crate::settings::Settings) -> i
         };
         crate::organize::process_image(original.bytes.clone(), crop, stamp.as_ref())?
     };
+    // Only encode a thumbnail of the generated result. Keep original and full
+    // replacement bytes in the pending transaction, out of the IPC response.
+    let thumbnail = image::load_from_memory(&poster).map_err(io::Error::other)?.thumbnail(280, 420);
+    let mut jpeg = Cursor::new(Vec::new());
+    thumbnail.write_to(&mut jpeg, image::ImageFormat::Jpeg).map_err(io::Error::other)?;
+    preview.poster_preview = Some(jpeg.into_inner());
     let preview = preview.with_original(original.bytes)?.with_file(path, expected, poster)?;
     if settings.plex.naming || settings.plex.enabled { preview.with_plex_poster() } else { Ok(preview) }
 }

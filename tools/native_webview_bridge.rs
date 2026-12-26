@@ -266,6 +266,23 @@ pub fn run(root: PathBuf, library: kiroku_core::library::Library, temp: tempfile
     for code in ["SMPL-001","SMPL-002"] {
         let dir = root.join(code);
         fs::write(dir.join("sample.mp4"), include_bytes!("../crates/kiroku-core/tests/fixtures/media/sample.mp4")).unwrap();
+        if code == "SMPL-001" {
+            // Start with a real retained source and clean poster, without
+            // creating a journal before the test makes its first edit.
+            use kiroku_core::{artwork, revision};
+            let mut original = artwork::Original::from_bytes(
+                revision::capture(&root, &dir, code).unwrap(),
+                include_bytes!("../apps/desktop/src-tauri/icons/128x128@2x.png").to_vec(),
+                None, Default::default(),
+            ).unwrap();
+            let crop = artwork::CropBox { x: 0, y: 0, width: 160, height: 240 };
+            original.artwork.crop = Some(crop);
+            fs::write(dir.join(&original.artwork.original), &original.bytes).unwrap();
+            fs::write(dir.join("poster.jpg"), artwork::crop(&original.bytes, crop, None).unwrap()).unwrap();
+            let mut meta = original.captured.before;
+            meta.artwork = Some(original.artwork);
+            fs::write(dir.join("kiroku.json"), serde_json::to_vec_pretty(&meta).unwrap()).unwrap();
+        }
         library.reindex_dir(&dir).unwrap();
         for file in ["movie.nfo","kiroku.json","sample.mp4"] {
             let path=root.join(code).join(file); originals.insert(path.clone(),fs::read(path).unwrap());

@@ -2172,6 +2172,7 @@ pub async fn revision_preview(
     state: State<'_, AppState>,
     code: String,
     patch: serde_json::Value,
+    sync_poster: Option<bool>,
 ) -> CmdResult<RevisionPreview> {
     let (id, _) = state.begin_job("revision-preview")?;
     let guard = JobGuard {
@@ -2187,7 +2188,9 @@ pub async fn revision_preview(
             .map_err(|e| e.to_string())?;
         let settings = state.settings();
         let preview = if update_version {
-            kiroku_core::artwork::revise_phase(preview, &settings).map_err(|e| e.to_string())?
+            kiroku_core::artwork::revise_phase_with_poster(
+                preview, &settings, sync_poster.unwrap_or(settings.badges.poster),
+            ).map_err(|e| e.to_string())?
         } else { preview };
         let token = id.to_string();
         *state.revision.lock().unwrap_or_else(|e| e.into_inner()) =

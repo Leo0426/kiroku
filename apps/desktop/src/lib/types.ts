@@ -524,6 +524,8 @@ export interface MediaDirs { videos: string | null; downloads: string | null; su
 export const EDITABLE_FIELDS = FIELDS.filter(f => ['title', 'plot', 'actors', 'tags', 'studio', 'publisher', 'series', 'release_date', 'runtime_min', 'directors'].includes(f.key))
 export interface RevisionPreview {
   nfoPath?: string
+  /** JPEG thumbnail of the actual replacement for a manual version edit. */
+  posterPreview?: number[]
   token: string; root: string; dir: string; code: string; before: Metadata; after: Metadata
   warnings?: string[]
   changes: { field: string; before: unknown; after: unknown }[]

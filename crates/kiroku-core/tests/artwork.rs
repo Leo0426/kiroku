@@ -957,3 +957,57 @@ fn named_plex_crop_verifies_alias_ownership_and_rolls_back_both_posters() {
         assert!(journal.rollback().is_empty());
     }
 }
+
+#[test]
+fn manual_ltx_keeps_poster_in_sync_when_automatic_import_badges_are_off() {
+    use kiroku_core::{badge::Phase, settings::Settings};
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let code = "SMPL-001";
+    let before = Metadata { code: code.into(), asset_stem: Some(code.into()), ..Default::default() };
+    fs::write(root.join("kiroku.json"), serde_json::to_vec(&before).unwrap()).unwrap();
+    fs::write(root.join("SMPL-001.mp4"), b"video").unwrap();
+    let original = artwork::Original::from_bytes(
+        revision::capture(&root, &root, code).unwrap(),
+        png(400, 600), None, Phase::default(),
+    ).unwrap();
+    let rect = CropBox { x: 0, y: 0, width: 400, height: 600 };
+    let (initial, _) = original.preview(rect, None).unwrap();
+    assert!(revision::apply(&initial).unwrap().error.is_none());
+    let poster = root.join("SMPL-001-poster.jpg");
+    let background = root.join("SMPL-001-fanart.jpg");
+    fs::write(&background, b"untouched background").unwrap();
+    let old = fs::read(&poster).unwrap();
+    let settings = Settings::default();
+    assert!(!settings.badges.enabled && settings.badges.poster);
+    let patch = serde_json::json!({"artwork_phase":Phase { ltx:true, ..Default::default() }});
+    let prepare = || revision::preview(&root, &root, code, patch.clone()).unwrap();
+    let mut hidden = settings.clone();
+    hidden.badges.corners.ltx = None;
+    let hidden_preview = artwork::revise_phase(prepare(), &hidden).unwrap();
+    assert!(hidden_preview.warnings.iter().any(|w| w.contains("LTX") && w.contains("不显示")));
+    let preview = artwork::revise_phase(prepare(), &settings).unwrap();
+    let thumbnail = image::load_from_memory(preview.poster_preview.as_ref().unwrap()).unwrap();
+    assert!(thumbnail.width() <= 280 && thumbnail.height() <= 420);
+    assert_eq!(fs::read(&poster).unwrap(), old);
+    let mut saved = revision::apply(&preview).unwrap();
+    assert!(saved.error.is_none());
+    let meta: Metadata = serde_json::from_slice(&fs::read(root.join("kiroku.json")).unwrap()).unwrap();
+    assert!(meta.artwork_phase.unwrap().ltx);
+    assert!(fs::read_to_string(root.join("SMPL-001.nfo")).unwrap().contains("版本：LTX"));
+    assert!(fs::read(&poster).unwrap() != old, "LTX saved to sidecar and NFO, but the poster stayed byte-identical");
+    let image = image::open(&poster).unwrap().into_rgb8();
+    assert!(image.pixels().filter(|p| p[0] < 60 && p[1] > 75 && p[2] > 100).count() > 500);
+    assert!(!root.join("poster.jpg").exists());
+    assert_eq!(fs::read(background).unwrap(), b"untouched background");
+    let stamped = fs::read(&poster).unwrap();
+    let clear = serde_json::json!({"artwork_phase":Phase::default()});
+    let clear = artwork::revise_phase(revision::preview(&root, &root, code, clear).unwrap(), &settings).unwrap();
+    let mut cleared = revision::apply(&clear).unwrap();
+    assert!(cleared.error.is_none());
+    assert_eq!(fs::read(&poster).unwrap(), old);
+    assert!(cleared.journal.rollback().is_empty());
+    assert_eq!(fs::read(&poster).unwrap(), stamped);
+    assert!(saved.journal.rollback().is_empty());
+    assert_eq!(fs::read(&poster).unwrap(), old);
+}

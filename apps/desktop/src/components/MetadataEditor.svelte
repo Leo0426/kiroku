@@ -7,6 +7,7 @@
     actors?: Actor[]
     phase?: VersionPhase
     syncVersion: boolean
+    syncPoster: boolean
   }
   // Keep only edits in memory so reopening a film picks up its latest untouched fields.
   const drafts = new SvelteMap<string, Draft>()
@@ -35,6 +36,15 @@
   const savedPhase = () => meta.artwork_phase ?? meta.artwork?.phase ?? emptyPhase()
   let phase = $state<VersionPhase>(emptyPhase())
   let syncVersion = $state(false)
+  let syncPoster = $state(true)
+  let posterPreview = $state('')
+  $effect(() => {
+    const bytes = preview?.posterPreview
+    if (!bytes?.length) { posterPreview = ''; return }
+    const url = URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type: 'image/jpeg' }))
+    posterPreview = url
+    return () => URL.revokeObjectURL(url)
+  })
   const draftKey = untrack(() => JSON.stringify([libraryRoot, meta.code]))
   let originalValues = $state<Record<string, string>>({})
   let originalActors = $state<Actor[]>([])
@@ -55,7 +65,7 @@
       values: Object.fromEntries(changedFields.map(field => [field.key, values[field.key]])),
       actors: actorsChanged ? $state.snapshot(actors) : undefined,
       phase: phaseChanged ? $state.snapshot(phase) : undefined,
-      syncVersion,
+      syncVersion, syncPoster,
     })
   })
   function phaseText(value: unknown): string {
@@ -78,6 +88,7 @@
     values = { ...originalValues, ...draft?.values }
     phase = { ...(draft?.phase ?? originalPhase) }
     syncVersion = draft?.syncVersion ?? false
+    syncPoster = draft?.syncPoster ?? app.settings?.badges.poster ?? true
     actors = (draft?.actors ?? originalActors).map(actor => ({ ...actor }))
     lastField = null
     editing = true; error = ''; preview = null; result = null
@@ -133,7 +144,7 @@
       if (actorsChanged && JSON.stringify(nextActors) !== JSON.stringify(meta.actors)) patch.actors = nextActors
       if (syncVersion || phaseChanged) patch.artwork_phase = {...phase}
       if (!Object.keys(patch).length) throw '没有字段变化'
-      const next = await api.revisionPreview(meta.code, patch)
+      const next = await api.revisionPreview(meta.code, patch, patch.artwork_phase ? syncPoster : undefined)
       if (current === generation) {
         const moveFocus = form?.contains(document.activeElement) || document.activeElement === document.body
         preview = next
@@ -153,7 +164,13 @@
       if (current !== generation) return
       result = saved; preview = null
       if (saved.error || saved.indexError) error = [saved.error, saved.indexError && `索引更新失败：${saved.indexError}`].filter(Boolean).join('；')
-      else { editing = false; app.toast('ok', '人工修订已保存，可从历史撤销'); onsaved() }
+      else {
+        editing = false
+        const message = candidate.posterPreview?.length ? '版本标记和海报已保存'
+          : (syncVersion || phaseChanged) ? '版本标记已保存，海报保持原样' : '人工修订已保存'
+        app.toast('ok', message + '，可从历史撤销')
+        onsaved()
+      }
     } catch (e) { if (current === generation) { error = String(e); preview = null } }
     finally {
       if (current === generation) {
@@ -198,7 +215,15 @@
       <div aria-label="修订差异预览">
         <h3 class="editor-heading" bind:this={previewHeading} tabindex="-1">核对本次修改</h3>
         <p class="muted">确认保存后，修改过的元数据字段将锁定。</p>
-        {#if syncVersion}<p>重新写入海报和 NFO 的版本标记。</p>{/if}
+        {#if syncVersion}<p>重新写入 NFO 的版本标记。</p>{/if}
+        {#if posterPreview}
+          <figure class="poster-preview">
+            <img src={posterPreview} alt="保存后的海报预览" />
+            <figcaption>确认保存后将替换海报。原图和背景图保持不变。</figcaption>
+          </figure>
+        {:else if (syncVersion || phaseChanged) && !syncPoster}
+          <p>只更新版本资料和 NFO，保留现有海报。</p>
+        {/if}
         {#each preview.changes as change}
           <div class="change">
             <strong>{change.field === 'artwork_phase' ? '版本标记 · 人工' : `${EDITABLE_FIELDS.find(f => f.key === change.field)?.label ?? change.field} · 人工 · 保存后锁定`}</strong>
@@ -253,7 +278,7 @@
         </fieldset>
         <fieldset disabled={busy} aria-label="版本标记">
           <legend>版本标记</legend>
-          <p class="muted">版本标记会写入 NFO，并按「封面角标」设置更新海报文件。</p>
+          <p class="muted">修改后会同步写入 NFO。已有标记与海报不一致时，可以重新写入。</p>
           <div class="phase-options">
             {#each phaseOptions as option}
               <label><input class="checkbox" type="checkbox" aria-label={option.label} bind:checked={phase[option.key]} />{option.label}</label>
@@ -261,6 +286,10 @@
           </div>
           <label class="tool-field definition">清晰度<select class="input" aria-label="版本清晰度" bind:value={phase.definition}><option value={null}>无标记</option>{#each ['8K','4K','1440p','1080p','720p','480p','HD','SD'] as definition}<option value={definition}>{definition}</option>{/each}</select></label>
           <label class="sync-version"><input class="checkbox" type="checkbox" aria-label="重新写入已有版本标记" bind:checked={syncVersion} />重新写入已有版本标记</label>
+          {#if syncVersion || phaseChanged}
+            <label class="sync-version"><input class="checkbox" type="checkbox" bind:checked={syncPoster} />同步更新海报角标</label>
+            <p class="muted">{syncPoster ? '仅重绘本片海报，沿用「封面角标」的位置与大小，不改变自动整理设置。' : '保留本片当前海报。'}</p>
+          {/if}
         </fieldset>
         <div class="edit-footer">
           <span role="status" aria-live="polite" class:changed={changedCount > 0}>{changedCount ? `已改 ${changedCount} 项` : '尚未修改'}</span>
@@ -305,4 +334,7 @@
   ins { text-decoration: none; color: var(--accent); white-space: pre-wrap; }
   small { color: var(--text-3); }
   .change { display: flex; flex-direction: column; gap: 6px; margin: 16px 0; overflow-wrap: anywhere; }
+  .poster-preview { display: grid; justify-items: start; gap: var(--s2); margin: var(--s3) 0; }
+  .poster-preview img { display: block; max-height: 260px; max-width: 100%; border-radius: var(--r-sm); }
+  .poster-preview figcaption { font-size: var(--fs-sm); color: var(--text-2); }
 </style>

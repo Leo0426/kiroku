@@ -134,7 +134,7 @@ export interface Api extends PackageExportApi {
   artworkOpen(code:string,requestId?:string):Promise<ArtworkOriginal>
   artworkPreview(token:string,root:string,code:string,crop:CropBox,requestId?:string):Promise<ArtworkPreview>
   /** 元数据补丁；artwork_phase 用于人工修订版本标记并更新可重建的海报。 */
-  revisionPreview(code: string, patch: Record<string, unknown>): Promise<RevisionPreview>
+  revisionPreview(code: string, patch: Record<string, unknown>, syncPoster?: boolean): Promise<RevisionPreview>
   revisionSave(token: string, root: string, code: string): Promise<RevisionResult>
   openSourceUrl(url: string): Promise<void>
   libraryFacets(): Promise<Facets>
@@ -233,7 +233,7 @@ async function tauriApi(): Promise<Api> {
     metadataUpdatePreview: (code, update,requestId) => invoke('metadata_update_preview', { code, update,requestId}),
     artworkOpen: (code,requestId) => invoke('artwork_open', { code,requestId}),
     artworkPreview: (token,root,code,crop,requestId) => invoke('artwork_preview', {token,root,code,crop,requestId}),
-    revisionPreview: (code, patch) => invoke('revision_preview', { code, patch }),
+    revisionPreview: (code, patch, syncPoster) => invoke('revision_preview', { code, patch, syncPoster }),
     revisionSave: (token, root, code) => invoke('revision_save', { token, root, code }),
     openSourceUrl: (url) => invoke('open_source_url', { url }),
     libraryFacets: () => invoke('library_facets'),

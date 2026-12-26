@@ -35,6 +35,23 @@ export async function runMediaWorkflow(passed: string[]) {
   const movie = 'SMPL-001'
   const initial = await api.libraryGet(movie)
   check(initial && !initial.watched, 'Missing sample movie')
+  const marks = { artwork_phase: { ltx:true, subtitle:false, uncensored:false, cracked:false, leaked:false, definition:null } }
+  check(initial.posterVersion, 'Missing baseline poster')
+  const metaOnly = await api.revisionPreview(movie, marks, false)
+  check(!metaOnly.posterPreview, 'Opting out of poster changes produced a replacement')
+  const first = await api.revisionSave(metaOnly.token, metaOnly.root, movie)
+  check(!first.error && !first.indexError && (await api.libraryGet(movie))?.posterVersion === initial.posterVersion, 'Metadata-only edit replaced the poster')
+  const stamp = await api.revisionPreview(movie, marks, true)
+  check(stamp.posterPreview?.[0] === 0xff && stamp.posterPreview[1] === 0xd8, 'Missing JPEG preview for an existing LTX mark')
+  check((await api.libraryGet(movie))?.posterVersion === initial.posterVersion, 'Preview wrote the poster')
+  const write = await api.revisionSave(stamp.token, stamp.root, movie)
+  check(!write.error && !write.indexError, 'Reapplying LTX failed')
+  const changed = await api.libraryGet(movie)
+  const card = (await api.libraryList({})).items.find(item => item.code === movie)
+  check(changed?.posterVersion && changed.posterVersion !== initial.posterVersion && card?.posterVersion === changed.posterVersion, 'Poster version did not refresh in detail and listing')
+  await rollback(write.journalId)
+  check((await api.libraryGet(movie))?.posterVersion === initial.posterVersion, 'Poster rollback did not invalidate the new image')
+  await rollback(first.journalId)
   const record = {watched:true, rating:8, note:'Local sample'}
   const personal = await api.revisionPreview(movie, {personal:record})
   const saved = await api.revisionSave(personal.token, personal.root, movie)

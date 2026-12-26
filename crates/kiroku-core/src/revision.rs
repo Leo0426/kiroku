@@ -55,6 +55,9 @@ pub struct Preview {
     pub after: Metadata,
     pub changes: Vec<Change>,
     pub warnings: Vec<String>,
+    /// A bounded JPEG of the poster planned for a manual version edit.
+    #[serde(rename = "posterPreview", skip_serializing_if = "Option::is_none")]
+    pub poster_preview: Option<Vec<u8>>,
     #[serde(skip)]
     inputs: Vec<ReplacementInput>,
     #[serde(skip)]
@@ -288,6 +291,7 @@ pub fn prepare(root: &Path, dir: &Path, code: &str, after: Metadata) -> io::Resu
     dir_guard.verify(&dir)?;
     Ok(Preview {
         actor_cache: None,
+        poster_preview: None,
         root_guard,dir_guard,
         root,
         dir,

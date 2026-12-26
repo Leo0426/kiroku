@@ -36,6 +36,7 @@ import type {
   Settings,
 } from '../types'
 import { genMovie, posterSvg, type MockMovie, type MockVideo } from './data'
+import { versionPoster } from './version-poster'
 
 const KEY = 'kiroku-mock-settings-v2'
 
@@ -155,7 +156,7 @@ const restoredAssets = new Map<string,string>()
 const artworkImages=new Map<string,string>()
 const artworkOriginals=new Map<string,number[]>()
 let openedArtwork: {token:string;root:string;code:string;before:Metadata;settings:Settings;image:number[]}|null=null
-let croppedArtwork:{token:string;image:string;original:number[]}|null=null
+let croppedArtwork:{token:string;image:string;original?:number[]}|null=null
 function canvasBytes(canvas:HTMLCanvasElement){return Array.from(atob(canvas.toDataURL('image/png').split(',')[1]),c=>c.charCodeAt(0))}
 function bytesUrl(bytes:number[],type='image/png'){let binary='';for(const byte of bytes)binary+=String.fromCharCode(byte);return `data:${type};base64,${btoa(binary)}`}
 
@@ -1526,7 +1527,7 @@ export const mockApi: Api = {
       return {revision:clone(revision),image:Array.from(atob(croppedArtwork.image.split(',')[1]),c=>c.charCodeAt(0))}
     } finally {end()}
   },
-  async revisionPreview(code, patch) {
+  async revisionPreview(code, patch, syncPoster = settings.badges.poster) {
     const id = begin()
     try {
       const detail = await mockApi.libraryGet(code)
@@ -1578,8 +1579,23 @@ export const mockApi: Api = {
         after.locked_fields = [...new Set([...(after.locked_fields ?? []), field])]
         after.provenance = { ...after.provenance, [field]: 'manual' }
       }
+      const warnings: string[] = []
+      let posterPreview: number[] | undefined
+      croppedArtwork = null
+      if ('artwork_phase' in patch && after.artwork_phase && syncPoster) {
+        const source = artworkOriginals.get(code)
+        const movie = movies.find(m => m.code === code)!
+        if (!source && (movie.missingPoster || after.artwork)) {
+          warnings.push('缺少保留原图，海报未更新。请先通过海报裁剪保留原图，再勾选「重新写入已有版本标记」。')
+        } else {
+          const original = source ? bytesUrl(source) : posterSvg(code, movie.hue)
+          const image = await versionPoster(original, after.artwork?.crop ?? null, after.artwork_phase, settings.badges, warnings)
+          croppedArtwork = { token:String(id), image, original:source }
+          posterPreview = Array.from(atob(image.split(',')[1]), c => c.charCodeAt(0))
+        }
+      }
       revisionSettings = clone(settings)
-      revision = { token: String(id), root: settings.library_root ?? '/Library', dir: detail.dir, code, before: clone(detail.meta), after, changes, warnings: 'artwork_phase' in patch ? ['原生应用从保留原图更新海报，并将版本标记写入 NFO。'] : [] }
+      revision = { token: String(id), root: settings.library_root ?? '/Library', dir: detail.dir, code, before: clone(detail.meta), after, changes, warnings, posterPreview }
       return clone(revision)
     } finally { end() }
   },
@@ -1892,7 +1908,11 @@ export const mockApi: Api = {
       const m = movies.find(m => m.code === code)!
       const journalId = `revision-${Date.now()}-${jobId}`
       history.unshift({ id: journalId, ts:Date.now(), status: 'applied', itemCount: 1, opCount: 2, codes: [code], trashed: 0, pendingOperations: 0, error: null, added: [], revision: { root, code, before: clone(p.before), after: clone(p.after), movie: clone(m), imageBefore:artworkImages.get(code), imageAfter:croppedArtwork?.token===token?croppedArtwork.image:undefined } })
-      if(croppedArtwork?.token===token){artworkImages.set(code,croppedArtwork.image);artworkOriginals.set(code,croppedArtwork.original);croppedArtwork=null}
+      if (croppedArtwork?.token === token) {
+        artworkImages.set(code, croppedArtwork.image)
+        if (croppedArtwork.original) artworkOriginals.set(code, croppedArtwork.original)
+        croppedArtwork = null
+      }
       originalDirs.set(code, detail.dir); edited.set(code, clone(p.after))
       m.title = p.after.title ?? ''; m.plot = p.after.plot ?? ''; m.actors = p.after.actors.map(a => a.name); m.tags = [...p.after.tags]; m.studio = p.after.studio ?? ''; m.publisher = p.after.publisher ?? ''; m.series = p.after.series; m.releaseDate = p.after.release_date ?? ''; m.runtime = p.after.runtime_min ?? 0; m.favorite = !!p.after.favorite
       emitMock('library:changed', {jobId:job?.id??0})
