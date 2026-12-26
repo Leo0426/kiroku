@@ -175,7 +175,7 @@ fn backend(path: &Path) -> Option<Arc<Backend>> {
     configuration()
         .backend
         .clone()
-        .filter(|b| path.starts_with(&b.cfg.local_root))
+        .filter(|b| b.relative(path).is_some())
 }
 /// macOS SMB exposes remotely-created names in decomposed form.
 pub(crate) fn local_name(_root: &Path, name: String) -> String {
@@ -187,10 +187,24 @@ pub(crate) fn local_name(_root: &Path, name: String) -> String {
     name
 }
 impl Backend {
+    fn relative<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let root = &self.cfg.local_root;
+        if let Ok(relative) = path.strip_prefix(root) {
+            return Some(relative);
+        }
+        #[cfg(windows)]
+        {
+            crate::durable_fs::windows::strip_equivalent_root(path, root)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
     fn mapped(&self, path: &Path) -> io::Result<PathBuf> {
-        let relative = path
-            .strip_prefix(&self.cfg.local_root)
-            .map_err(io::Error::other)?;
+        let relative = self
+            .relative(path)
+            .ok_or_else(|| io::Error::other("路径不在 NAS 映射内"))?;
         let mut remote = self.cfg.remote_root.clone().into_os_string();
         for part in relative.components() {
             let std::path::Component::Normal(name) = part else {
@@ -318,7 +332,7 @@ impl Backend {
 }
 pub(crate) fn link(from: &Path, to: &Path, cancel: &dyn Fn() -> bool) -> Option<io::Result<()>> {
     let b = backend(from)?;
-    if !to.starts_with(&b.cfg.local_root) {
+    if b.relative(to).is_none() {
         return None;
     }
     Some((|| {
@@ -330,7 +344,7 @@ pub(crate) fn link(from: &Path, to: &Path, cancel: &dyn Fn() -> bool) -> Option<
     })())
 }
 pub(crate) fn mapped_pair(from: &Path, to: &Path) -> bool {
-    backend(from).is_some_and(|b| to.starts_with(&b.cfg.local_root))
+    backend(from).is_some_and(|b| b.relative(to).is_some())
 }
 fn operation(
     path: &Path,
@@ -567,6 +581,41 @@ except OSError as e:print(json.dumps({'errno':e.errno or 5,'stage':stage}))
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn mapped_paths_accept_only_matching_dos_and_verbatim_roots() {
+        for (local, canonical) in [
+            (r"Z:\Media", r"\\?\Z:\Media"),
+            (r"\\host\share\lib", r"\\?\UNC\host\share\lib"),
+            (r"\\host\share", r"\\?\UNC\host\share"),
+        ] {
+            for (root, alias) in [(local, canonical), (canonical, local)] {
+                let b = Backend {
+                    cfg: Config {
+                        host: "example-host".into(),
+                        local_root: root.into(),
+                        remote_root: "/volume".into(),
+                    },
+                    verified: Mutex::new(None),
+                };
+                let child = Path::new(alias).join("dir").join("movie.mp4");
+                assert_eq!(
+                    b.mapped(&child).unwrap().to_str(),
+                    Some("/volume/dir/movie.mp4")
+                );
+                for outside in [
+                    r"\\?\Y:\Media\movie.mp4",
+                    r"\\?\Z:\Media2\movie.mp4",
+                    r"\\?\UNC\other\share\lib\movie.mp4",
+                    r"\\?\UNC\host\other\lib\movie.mp4",
+                    r"\\?\Z:\Media\..\Media\movie.mp4",
+                ] {
+                    assert!(b.mapped(Path::new(outside)).is_err(), "{outside}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn remote_mapping_uses_posix_paths_independently_of_the_local_os() {
         let temp = tempfile::tempdir().unwrap();

@@ -81,18 +81,26 @@ pub(crate) fn regular_at(path: &Path) -> io::Result<Identity> {
 /// read_link may return a DOS/UNC prefix for a stored verbatim source. Compare
 /// only these equivalent prefixes; do not follow the path or fold traversal.
 pub(crate) fn same_target(actual: &Path, source: &Path) -> bool {
-    use std::path::{Component, Prefix};
     if actual.as_os_str() == source.as_os_str() {
         return true;
     }
+    equivalent_tails(actual, source)
+        .is_some_and(|(a, b)| a.as_path().as_os_str() == b.as_path().as_os_str())
+}
+
+fn equivalent_tails<'a, 'b>(
+    actual: &'a Path,
+    source: &'b Path,
+) -> Option<(std::path::Components<'a>, std::path::Components<'b>)> {
+    use std::path::{Component, Prefix};
     if !actual.is_absolute() || !source.is_absolute() {
-        return false;
+        return None;
     }
     let mut left = actual.components();
     let mut right = source.components();
     let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (left.next(), right.next())
     else {
-        return false;
+        return None;
     };
     let same_root = match (a.kind(), b.kind()) {
         (Prefix::Disk(a), Prefix::VerbatimDisk(b)) | (Prefix::VerbatimDisk(a), Prefix::Disk(b)) => {
@@ -102,7 +110,27 @@ pub(crate) fn same_target(actual: &Path, source: &Path) -> bool {
         | (Prefix::VerbatimUNC(a, b), Prefix::UNC(c, d)) => a == c && b == d,
         _ => false,
     };
-    same_root && left.as_path().as_os_str() == right.as_path().as_os_str()
+    same_root.then_some((left, right))
+}
+
+/// Match a configured drive or UNC root against its verbatim form without
+/// following filesystem links or canonicalizing untrusted descendants.
+pub(crate) fn strip_equivalent_root<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    use std::path::Component::RootDir;
+    let (mut path, mut root) = equivalent_tails(path, root)?;
+    // UNC share roots can have an implicit separator.
+    if path.clone().next() == Some(RootDir) {
+        path.next();
+    }
+    if root.clone().next() == Some(RootDir) {
+        root.next();
+    }
+    for component in root {
+        if path.next() != Some(component) {
+            return None;
+        }
+    }
+    Some(path.as_path())
 }
 
 pub(crate) fn same_link(left: &Path, right: &Path) -> io::Result<bool> {
