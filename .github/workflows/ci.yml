@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'fix/windows-ci']
   pull_request:
 
 env:
@@ -32,19 +32,7 @@ jobs:
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
 
       - name: Rust tests (core + cli)
-        # Windows 尚未完成文件系统语义适配(见 docs/roadmap.md),测试照跑、失败写成注解,但暂不阻断
-        continue-on-error: ${{ matrix.os == 'windows-latest' }}
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test -p kiroku-core -p kiroku-cli --no-fail-fast 2>&1 | tee test.log && exit 0
-          # 失败详情写成注解,不用下载日志就能在检查结果里看到
-          tr -d '\r' < test.log | sed 's/%/%25/g' > clean.log
-          awk '/^---- .* stdout ----$/{if(b!="")print b; b=$0; next} b!=""&&/^$/{print b; b=""; next} b!=""{b=b"%0A"$0} END{if(b!="")print b}' clean.log \
-            | head -8 | while IFS= read -r block; do echo "::error title=test failure::${block}"; done
-          echo "::error title=failed tests::$(grep -E 'FAILED|^error|panicked|exit code|STATUS_' clean.log | head -40 | awk '{printf "%s%%0A", $0}')"
-          echo "::error title=log tail::$(tail -60 clean.log | awk '{printf "%s%%0A", $0}')"
-          exit 1
+        run: cargo test --locked -p kiroku-core -p kiroku-cli --no-fail-fast
 
       - name: Frontend install, type-check, build
         working-directory: apps/desktop
