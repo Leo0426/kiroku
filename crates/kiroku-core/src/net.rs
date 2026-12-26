@@ -486,10 +486,18 @@ mod tests {
 
     #[tokio::test]
     async fn waiting_for_one_host_does_not_delay_another() {
-        let (server, _) = counting_server(200);
+        let (server, hits) = counting_server(200);
         let port = server.port();
-        let (a, b) = (format!("http://127.0.0.1:{port}/a"), format!("http://localhost:{port}/b"));
-        let http = Http::new(Duration::from_millis(400), None).unwrap().with_retry(Retry { attempts: 1, unit: Duration::ZERO });
+        let (a, b) = (format!("http://first.test:{port}/a"), format!("http://second.test:{port}/b"));
+        let mut http = Http::new(Duration::from_millis(400), None).unwrap().with_retry(Retry { attempts: 1, unit: Duration::ZERO });
+        // Both hostnames use the same IPv4-only fixture. Do not time a system
+        // resolver, proxy or a failed IPv6 attempt for localhost on Windows.
+        http.client = reqwest::Client::builder()
+            .no_proxy()
+            .resolve("first.test", server)
+            .resolve("second.test", server)
+            .timeout(Duration::from_secs(5))
+            .build().unwrap();
         // b's spacing ends ~300 ms before a's: b must not queue behind a's wait.
         http.get_text(&b).await.unwrap();
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -502,6 +510,7 @@ mod tests {
         let (x, y) = tokio::join!(http.get_text(&a), http.get_text(&a));
         x.unwrap(); y.unwrap();
         assert!(start.elapsed() >= Duration::from_millis(750), "the same host stays spaced: {:?}", start.elapsed());
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 6);
     }
 
     #[tokio::test]
