@@ -78,6 +78,10 @@ jobs:
         working-directory: apps/desktop
         run: pnpm install --frozen-lockfile
 
+      - name: Sign the entire macOS app bundle ad hoc
+        if: runner.os == 'macOS'
+        run: echo 'APPLE_SIGNING_IDENTITY=-' >> "$GITHUB_ENV"
+
       - name: Build and upload installers
         uses: tauri-apps/tauri-action@v1
         env:
@@ -87,6 +91,14 @@ jobs:
           tauriScript: pnpm tauri
           args: --target ${{ matrix.target }}
           releaseId: ${{ needs.create-release.outputs.release_id }}
+
+      - name: Verify macOS signature before publishing
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="target/${{ matrix.target }}/release/bundle/macos/kiroku.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -Fx 'Identifier=dev.kiroku.app'
 
   publish-release:
     needs: [create-release, build]
