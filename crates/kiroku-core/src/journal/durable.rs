@@ -1,6 +1,6 @@
 //! 操作意图先持久化,目标盘暂存文件作为提交/恢复依据。
 use super::{Journal, JournalStatus, Pending, Proof};
-use super::ownership::{verified, verified_checked, owned, same, conflict, move_stamp};
+use super::ownership::{verified, verified_checked, owned, same, conflict};
 use crate::organize::{self, Exec, Op, Plan};
 use sha2::{Digest, Sha256};
 use std::{fs, io::{self, Read, Write}, path::Path};
@@ -256,25 +256,22 @@ fn publish_link(from:&Path,to:&Path)->io::Result<()> {
     fs::hard_link(from,to)
 }
 fn nas_move(op:&Op)->bool {matches!(op,Op::MoveFile{from,to} if crate::nas_ops::mapped_pair(from,to))}
-/// Local volumes with stable file identities can move without reading any media bytes.
+/// Only Unix currently establishes a same-volume move stamp. Other platforms
+/// retain the streaming content proof before removal of the source.
+#[cfg(unix)]
 fn same_volume_move_stamp(from: &Path, to: &Path) -> Option<String> {
     #[cfg(test)]
     if FORCE_MOVE_COPY.get() || FORCE_PUBLISH_COPY.get() { return None; }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if crate::nas_ops::mapped_pair(from, to) { return None; }
-        let source = fs::symlink_metadata(from).ok()?;
-        let target = std::path::absolute(to).ok()?;
-        let parent = target.parent()?.ancestors().find_map(|p| match fs::metadata(p) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            result => Some(result),
-        })?.ok()?;
-        if source.dev() == parent.dev() {
-            return move_stamp(&source).ok();
-        }
-    }
-    None
+    use std::os::unix::fs::MetadataExt;
+    if crate::nas_ops::mapped_pair(from, to) { return None; }
+    let source = fs::symlink_metadata(from).ok()?;
+    let target = std::path::absolute(to).ok()?;
+    let parent = target.parent()?.ancestors().find_map(|p| match fs::metadata(p) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        result => Some(result),
+    })?.ok()?;
+    if source.dev() != parent.dev() { return None; }
+    super::ownership::move_stamp(&source).ok()
 }
 
 fn hash_move_source(from: &Path, cancel: &dyn Fn() -> bool) -> io::Result<String> {
@@ -431,7 +428,8 @@ impl Journal {
                 } else { organize::process_image_shared(b, *crop, stamp.as_ref())? })
             }
         };
-        let move_stamp = match op {
+        let move_stamp: Option<String> = match op {
+            #[cfg(unix)]
             Op::MoveFile { from, to } => same_volume_move_stamp(from, to),
             _ => None,
         };

@@ -178,9 +178,9 @@ fn backend(path: &Path) -> Option<Arc<Backend>> {
         .filter(|b| path.starts_with(&b.cfg.local_root))
 }
 /// macOS SMB exposes remotely-created names in decomposed form.
-pub(crate) fn local_name(root: &Path, name: String) -> String {
+pub(crate) fn local_name(_root: &Path, name: String) -> String {
     #[cfg(target_os = "macos")]
-    if backend(root).is_some() {
+    if backend(_root).is_some() {
         use unicode_normalization::UnicodeNormalization;
         return name.nfd().collect();
     }

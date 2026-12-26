@@ -3,6 +3,7 @@
 pub(crate) mod windows;
 use std::{fs,io,path::Path};
 
+#[cfg(unix)]
 pub(crate) fn sync_directory(path:&Path)->io::Result<()> {
     let file=fs::File::open(path)?;
     match file.sync_all() {

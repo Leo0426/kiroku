@@ -77,7 +77,11 @@ fn write_frame(writer:&mut impl Write,value:&impl Serialize)->io::Result<u64>{
     #[cfg(test)] metrics::record(bytes);
     Ok(bytes)
 }
-fn sync_parent(p:&Path)->io::Result<()> {#[cfg(unix)] crate::durable_fs::sync_directory(p.parent().ok_or_else(changed)?)?;Ok(())}
+fn sync_parent(_path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    crate::durable_fs::sync_directory(_path.parent().ok_or_else(changed)?)?;
+    Ok(())
+}
 fn handle(path:&Path)->io::Result<same_file::Handle>{crate::append::regular(path)?;same_file::Handle::from_path(path)}
 /// Open without truncation first: stale ordinary atomic-write files are reusable,
 /// while a link, substituted path, or shared inode must never clobber old history.
