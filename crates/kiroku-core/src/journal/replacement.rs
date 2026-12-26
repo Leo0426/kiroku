@@ -114,6 +114,11 @@ pub(crate) fn recorded_path(root: &Path, recorded_root: &Path, path: &Path) -> i
         .strip_prefix(recorded_root)
         .or_else(|_| path.strip_prefix(&canonical_root))
         .map_err(|_| conflict(path))?;
+    // Joining to a verbatim Windows root can normalize away parent steps.
+    // Check the recorded spelling before constructing the canonical path.
+    if relative.components().any(|part| !matches!(part, std::path::Component::Normal(_))) {
+        return Err(conflict(path));
+    }
     let normalized = canonical_root.join(relative);
     within(root, &normalized)?;
     Ok(normalized)

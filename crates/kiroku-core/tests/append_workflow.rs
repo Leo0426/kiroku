@@ -2,6 +2,27 @@ use kiroku_core::{append, journal::Journal, library::Library, Metadata};
 use std::fs;
 use tokio_util::sync::CancellationToken;
 #[test]
+fn confined_paths_reject_parent_steps_before_platform_normalization() {
+    use std::path::{Component, Path, MAIN_SEPARATOR_STR};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let dir = root.join("movie");
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("test.mp4");
+    fs::write(&file, b"test").unwrap();
+    let mut raw = dir.into_os_string();
+    for name in ["..", "movie", "test.mp4"] {
+        raw.push(MAIN_SEPARATOR_STR);
+        raw.push(name);
+    }
+    let path = Path::new(&raw);
+    assert!(path.components().any(|c| c == Component::ParentDir));
+    assert_eq!(path.canonicalize().unwrap(), file.canonicalize().unwrap());
+    assert!(append::confined_path(root, path).is_err());
+    assert_eq!(append::confined_path(root, &file).unwrap(), file.canonicalize().unwrap());
+}
+
+#[test]
 fn append_preserves_metadata_and_undo_only_new_files() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("lib");

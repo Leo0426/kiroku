@@ -111,6 +111,11 @@ pub(crate) fn fingerprint_stream(path:&Path,cancel:&dyn Fn()->bool,progress:&dyn
 }
 /// Normalize only the root; descendants must not contain links or traversal.
 pub fn confined_path(root: &Path, path: &Path) -> io::Result<PathBuf> {
+    // Windows can collapse ".." in absolute() before we inspect descendants.
+    let raw = path.strip_prefix(root).unwrap_or(path);
+    if raw.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err(error("路径含越界片段"));
+    }
     let alias = std::path::absolute(root)?;
     let root = root.canonicalize()?;
     let p = std::path::absolute(path)?;
