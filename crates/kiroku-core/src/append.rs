@@ -74,18 +74,27 @@ pub(crate) fn check_stopped(cancel: &dyn Fn()->bool) -> io::Result<()> {
 pub(crate) fn fingerprint_stream(path:&Path,cancel:&dyn Fn()->bool,progress:&dyn Fn(u64,u64),mut sink:Option<&mut fs::File>)->io::Result<String>{
     check_stopped(cancel)?;regular(path)?;
     let mut file=fs::File::open(path)?;
-    let handle=same_file::Handle::from_file(file.try_clone()?)?;
+    #[cfg(windows)]
+    let owner = crate::durable_fs::windows::regular(&file)?;
+    #[cfg(windows)]
+    let still_owned = || crate::durable_fs::windows::regular_at(path).map(|current| current == owner);
+    #[cfg(not(windows))]
+    let handle = same_file::Handle::from_file(file.try_clone()?)?;
+    #[cfg(not(windows))]
+    let still_owned = || same_file::Handle::from_path(path).map(|current| current == handle);
     let before=file.metadata()?;
-    if !before.is_file() || same_file::Handle::from_path(path)?!=handle{return Err(error("来源身份已变化"))}
+    if !before.is_file() || !still_owned()? {return Err(error("来源身份已变化"))}
     let identity=|m:&fs::Metadata|->io::Result<String>{
         let mut id=format!("{}:{:?}",m.len(),m.modified()?);
         #[cfg(unix)] {use std::os::unix::fs::MetadataExt;id.push_str(&format!(":{}:{}",m.dev(),m.ino()));}
+        #[cfg(windows)]
+        id.push_str(&format!(":{}", owner.stamp()));
         Ok(id)
     };
     let id=identity(&before)?;
     if sink.is_none(){if let Some(result)=crate::nas_ops::digest(path,cancel){
         let digest=result?;check_stopped(cancel)?;regular(path)?;
-        if identity(&file.metadata()?)?!=id || identity(&fs::symlink_metadata(path)?)?!=id || same_file::Handle::from_path(path)?!=handle{return Err(error("NAS 校验期间来源发生变化"))}
+        if identity(&file.metadata()?)?!=id || identity(&fs::symlink_metadata(path)?)?!=id || !still_owned()?{return Err(error("NAS 校验期间来源发生变化"))}
         progress(before.len(),before.len());return Ok(format!("{id}:{digest}"));
     }}
     let mut hash=Sha256::new();let mut buffer=[0;65536];let mut done=0;
@@ -97,7 +106,7 @@ pub(crate) fn fingerprint_stream(path:&Path,cancel:&dyn Fn()->bool,progress:&dyn
         }
         hash.update(&buffer[..n]);done+=n as u64;progress(done,before.len());}
     check_stopped(cancel)?;regular(path)?;
-    if identity(&file.metadata()?)?!=id || identity(&fs::symlink_metadata(path)?)?!=id || same_file::Handle::from_path(path)?!=handle{return Err(error("摘要读取期间来源身份或内容已变化"))}
+    if identity(&file.metadata()?)?!=id || identity(&fs::symlink_metadata(path)?)?!=id || !still_owned()?{return Err(error("摘要读取期间来源身份或内容已变化"))}
     Ok(format!("{id}:{:x}",hash.finalize()))
 }
 /// Normalize only the root; descendants must not contain links or traversal.

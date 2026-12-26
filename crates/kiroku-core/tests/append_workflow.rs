@@ -139,7 +139,7 @@ fn pipeline_existing_movie_plans_only_new_video() {
     );
     assert_eq!(plans[0].ops.len(), 1);
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn preview_rejects_same_bytes_replaced_file_identity() {
     let t = tempfile::tempdir().unwrap();
@@ -157,8 +157,11 @@ fn preview_rejects_same_bytes_replaced_file_identity() {
     let input = t.path().join("ABC-123-CD2.mp4");
     fs::write(&input, b"two").unwrap();
     let p = append::preview(&root, "ABC-123", &[input.clone()], None).unwrap();
+    let modified = fs::metadata(&side).unwrap().modified().unwrap();
     fs::rename(&side, dir.join("backup")).unwrap();
     fs::write(&side, &bytes).unwrap();
+    fs::File::options().write(true).open(&side).unwrap().set_modified(modified).unwrap();
+    assert_eq!(fs::metadata(&side).unwrap().modified().unwrap(), modified);
     fs::remove_file(dir.join("backup")).unwrap();
     assert!(p.validate_files().is_err());
 }

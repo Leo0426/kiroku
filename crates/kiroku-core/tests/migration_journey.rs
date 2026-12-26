@@ -58,7 +58,7 @@ fn metadata(dir: &std::path::Path) -> Metadata {
     serde_json::from_slice(&fs::read(dir.join("kiroku.json")).unwrap()).unwrap()
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn owned_revision() -> (
     tempfile::TempDir,
     kiroku_core::journal::Journal,
@@ -96,7 +96,7 @@ fn owned_revision() -> (
     (temp, import, updated)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn ownership_anchor_rejects_lost_replaced_or_tampered_proofs_and_keeps_independent_backup() {
     for fault in [
@@ -193,7 +193,7 @@ fn ownership_anchor_rejects_lost_replaced_or_tampered_proofs_and_keeps_independe
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn equal_bytes_foreign_inode_is_never_v2_ownership_or_valid_restored_before() {
     let (_temp, mut import, mut updated) = owned_revision();
