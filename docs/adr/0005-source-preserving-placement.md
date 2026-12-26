@@ -11,3 +11,7 @@ Journal v4 extends durable v2 staging/proof ownership and v3 independent metadat
 Revalidation updates only source proofs via an explicit metadata revision preview and save, with source fingerprints checked again during publication. It cannot accept a replaced link inode. Maintenance protects referenced anchors and does not traverse or remove outside sources. Logical linked media size is distinct from conservative reclaimable-byte estimates.
 
 Compatibility: old settings select move; old sidecars default to no placements; journal v1–v3 remain readable/recoverable. Keep v4 journals and anchors while a sidecar references them. Never manually purge active `.kiroku-*.tmp` files.
+
+## Windows file links (2026-12-26)
+
+Open the reparse point itself to compare the staging and published entries by volume and file ID, even when the source is offline. Link text verification accepts the equivalent DOS and verbatim drive or UNC prefixes returned by Windows. It does not resolve the link to decide ownership. Creating a file symlink requires permission and a filesystem that supports hard links to the link entry. If the identity cannot be verified, the operation fails without deleting the source.

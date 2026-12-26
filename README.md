@@ -16,7 +16,7 @@
 | macOS Intel | `x64.dmg` |
 | Windows x64 | `.exe` 或 `.msi` |
 
-macOS 打开 DMG 后将 kiroku 拖入“应用程序”。安装包尚未配置 Developer ID 公证或 Windows 代码签名，系统可能显示开发者验证提示。Windows 的部分文件系统场景仍在适配，具体状态见路线图。
+macOS 打开 DMG 后将 kiroku 拖入“应用程序”。安装包尚未配置 Developer ID 公证或 Windows 代码签名，系统可能显示开发者验证提示。Windows 使用软链接整理时，需要创建符号链接的权限和支持硬链接的文件系统。详见[验证范围](docs/roadmap.md)。
 
 ## 第一次使用
 
