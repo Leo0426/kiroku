@@ -78,6 +78,33 @@ pub(crate) fn regular_at(path: &Path) -> io::Result<Identity> {
     regular(&open_entry(path)?)
 }
 
+/// read_link may return a DOS/UNC prefix for a stored verbatim source. Compare
+/// only these equivalent prefixes; do not follow the path or fold traversal.
+pub(crate) fn same_target(actual: &Path, source: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    if actual.as_os_str() == source.as_os_str() {
+        return true;
+    }
+    if !actual.is_absolute() || !source.is_absolute() {
+        return false;
+    }
+    let mut left = actual.components();
+    let mut right = source.components();
+    let (Some(Component::Prefix(a)), Some(Component::Prefix(b))) = (left.next(), right.next())
+    else {
+        return false;
+    };
+    let same_root = match (a.kind(), b.kind()) {
+        (Prefix::Disk(a), Prefix::VerbatimDisk(b)) | (Prefix::VerbatimDisk(a), Prefix::Disk(b)) => {
+            a == b
+        }
+        (Prefix::UNC(a, b), Prefix::VerbatimUNC(c, d))
+        | (Prefix::VerbatimUNC(a, b), Prefix::UNC(c, d)) => a == c && b == d,
+        _ => false,
+    };
+    same_root && left.as_path().as_os_str() == right.as_path().as_os_str()
+}
+
 pub(crate) fn same_link(left: &Path, right: &Path) -> io::Result<bool> {
     // Keep both entries open until the comparison. Two separate symlinks to
     // the same target have identical text but different file IDs.
@@ -90,6 +117,25 @@ pub(crate) fn same_link(left: &Path, right: &Path) -> io::Result<bool> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn link_text_matches_only_equivalent_drive_and_unc_prefixes() {
+        let source = Path::new(r"\\?\C:\Media\video.mp4");
+        assert!(same_target(Path::new(r"C:\Media\video.mp4"), source));
+        for foreign in [
+            r"D:\Media\video.mp4",
+            r"C:\other\video.mp4",
+            r"Media\video.mp4",
+            r"C:\other\..\Media\video.mp4",
+            r"\\.\C:\Media\video.mp4",
+        ] {
+            assert!(!same_target(Path::new(foreign), source));
+        }
+        let unc = Path::new(r"\\?\UNC\host\share\video.mp4");
+        assert!(same_target(Path::new(r"\\host\share\video.mp4"), unc));
+        assert!(!same_target(Path::new(r"\\other\share\video.mp4"), unc));
+        assert!(!same_target(Path::new(r"\\host\other\video.mp4"), unc));
+    }
 
     #[test]
     fn identity_follows_hard_links_but_not_same_byte_replacements_or_reparse_points() {

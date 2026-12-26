@@ -148,7 +148,7 @@ pub fn resolve_media_observed(
         .iter()
         .find(|p| p.path == rel && p.mode == OrganizeMode::Symlink)
         .ok_or_else(|| io::Error::other("未登记媒体链接"))?;
-    if fs::read_link(file)? != p.source {
+    if !link_points_to(file, &p.source)? {
         return Err(io::Error::other("媒体链接目标已变化"));
     }
     no_link_ancestors(&p.source)?;
@@ -168,7 +168,7 @@ pub fn resolve_media_observed(
     }
     no_link_ancestors(&p.source)?;
     verify_registration(root, file, p)?;
-    if !same_link(file, &anchor)? || fs::read_link(file)? != p.source {
+    if !same_link(file, &anchor)? || !link_points_to(file, &p.source)? {
         return Err(io::Error::other("摘要读取期间媒体链接已变化"));
     }
     Ok(ResolvedMedia {
@@ -176,6 +176,15 @@ pub fn resolve_media_observed(
         source_proof: Some(source_proof),
     })
 }
+/// Compare the stored text without touching the possibly offline source.
+pub(crate) fn link_points_to(link: &Path, source: &Path) -> io::Result<bool> {
+    let actual = fs::read_link(link)?;
+    #[cfg(windows)]
+    { Ok(crate::durable_fs::windows::same_target(&actual, source)) }
+    #[cfg(not(windows))]
+    { Ok(actual == source) }
+}
+
 pub(crate) fn same_link(a: &Path, b: &Path) -> io::Result<bool> {
     #[cfg(unix)]
     {
@@ -452,7 +461,7 @@ pub fn revalidate(root: &Path, dir: &Path, meta: &Metadata) -> io::Result<Metada
                 .ok_or_else(|| io::Error::other("证明路径无效"))?,
         )?;
         verify_registration(root, &file, p)?;
-        if !same_link(&file, anchor)? || fs::read_link(&file)? != p.source {
+        if !same_link(&file, anchor)? || !link_points_to(&file, &p.source)? {
             return Err(io::Error::other("链接被替换，不能重新登记任意链接"));
         }
         no_link_ancestors(&p.source)?;
@@ -592,7 +601,7 @@ pub(crate) fn is_owned_anchor(
                     return Err(io::Error::other("媒体证明位置不匹配"));
                 }
                 if p.mode == OrganizeMode::Symlink {
-                    if fs::read_link(path)? != p.source || !same_link(path, &media)? {
+                    if !link_points_to(path, &p.source)? || !same_link(path, &media)? {
                         return Err(io::Error::other("媒体证明被替换"));
                     }
                 } else if p.mode != OrganizeMode::Copy && !same_file::is_same_file(path, &media)? {

@@ -542,7 +542,7 @@ pub fn export(
                     )));
                 }
                 if let Some((link, _)) = &input.link {
-                    if fs::read_link(link)? != input.path {
+                    if !crate::placement::link_points_to(link, &input.path)? {
                         return Err(io::Error::other("媒体链接已变化，请重新预览"));
                     }
                 }
@@ -558,7 +558,7 @@ pub fn export(
                     return Err(io::Error::other("导出期间来源已变化，请重新预览"));
                 }
                 if let Some((link, expected)) = &input.link {
-                    if fs::read_link(link)? != input.path || &proof != expected {
+                    if !crate::placement::link_points_to(link, &input.path)? || &proof != expected {
                         return Err(io::Error::other("媒体链接校验失败，请重新预览"));
                     }
                 }

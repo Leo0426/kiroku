@@ -52,7 +52,7 @@ pub(super) fn verified_checked(
     }
     if let Some(source) = &proof.link {
         return Ok(
-            fs::symlink_metadata(path)?.file_type().is_symlink() && fs::read_link(path)? == *source
+            fs::symlink_metadata(path)?.file_type().is_symlink() && crate::placement::link_points_to(path, source)?
         );
     }
     if proof.published_identity.is_none() {

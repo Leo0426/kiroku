@@ -67,10 +67,13 @@ mod performance_tests {
         let result = journal.execute(&Plan { ops: vec![op] }, &mut |_| unreachable!(), &|| false);
         assert!(result.error.is_none(), "{:?}", result.error);
         let source = from.canonicalize().unwrap();
-        fs::remove_file(&from).unwrap();
         let anchor = &journal.proofs[&0].stage;
-        assert_eq!(fs::read_link(&to).unwrap(), source);
-        assert_eq!(fs::read_link(anchor).unwrap(), source);
+        assert!(to.is_symlink() && anchor.is_symlink());
+        assert_eq!(to.canonicalize().unwrap(), source);
+        assert_eq!(anchor.canonicalize().unwrap(), source);
+        fs::remove_file(&from).unwrap();
+        assert_eq!(fs::read_link(&to).unwrap(), fs::read_link(anchor).unwrap());
+        assert!(crate::placement::link_points_to(&to, &source).unwrap());
         assert!(crate::placement::same_link(&to, anchor).unwrap());
         let mut reopened = Journal::load(&journal.path()).unwrap();
         assert_eq!(reopened.rollback(), Vec::<String>::new());
