@@ -102,7 +102,7 @@ impl LibraryReader {
             }
         }
         if hit.is_none() {
-            let source = self.root().join(&relative);
+            let source = super::indexed_path(self.root(), &relative);
             crate::append::confined_path(self.root(), &source)?;
             if let Some((bytes, ext)) = verified_bytes(&source, version)? {
                 let cache =

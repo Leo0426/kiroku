@@ -68,8 +68,8 @@ fn named_nfo_only_libraries_keep_existing_generic_artwork() {
     let lib = Library::open(temp.path()).unwrap();
     lib.reindex_dir(&dir).unwrap();
     let detail = lib.get("ABC-123").unwrap().unwrap();
-    assert!(detail.card.poster.unwrap().ends_with("/poster.jpg"));
-    assert!(detail.fanart.unwrap().ends_with("/fanart.jpg"));
+    assert_eq!(detail.card.poster.as_deref(), dir.join("poster.jpg").to_str());
+    assert_eq!(detail.fanart.as_deref(), dir.join("fanart.jpg").to_str());
     assert_eq!(kiroku_core::append::targets(temp.path(), "ABC-123").unwrap(), vec![dir.canonicalize().unwrap()]);
     assert!(kiroku_core::revision::capture(temp.path(), &dir, "ABC-123").unwrap().before.asset_stem.is_none());
 }

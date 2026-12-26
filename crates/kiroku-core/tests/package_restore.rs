@@ -199,7 +199,7 @@ fn roundtrip_rebinds_paths_preserves_locked_fields_and_can_be_undone() {
     assert!(candidate
         .files
         .iter()
-        .any(|p| p.ends_with(".actors/演员甲.png")));
+        .any(|p| Path::new(p).ends_with(Path::new(".actors").join("演员甲.png"))));
     assert!(!candidate.files.iter().any(|p| p.ends_with("-poster.png")));
     let mut result = revision::apply(&preview).unwrap();
     assert!(result.error.is_none(), "{:?}", result.error);

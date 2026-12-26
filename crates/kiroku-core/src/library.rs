@@ -233,6 +233,15 @@ fn rel_str(p: &Path) -> String {
     p.to_string_lossy().replace('\\', "/")
 }
 
+/// The index stores slash-separated relative names. Older root-level video rows
+/// included a leading slash, which would otherwise replace the library root.
+fn indexed_path(root: &Path, rel: &str) -> PathBuf {
+    let rel = rel.trim_start_matches('/');
+    #[cfg(windows)]
+    let rel = rel.replace('/', std::path::MAIN_SEPARATOR_STR);
+    root.join(rel)
+}
+
 fn like_pattern(word: &str) -> String {
     let esc = word.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     format!("%{esc}%")
@@ -328,7 +337,7 @@ impl Library {
     fn verify_binding(&self) -> io::Result<()> { self.reader_handle().verify() }
 
     fn abs(&self, rel: &str) -> PathBuf {
-        self.root.join(rel)
+        indexed_path(&self.root, rel)
     }
 
     // ---- 写入:唯一入口是 reindex_dir ------------------------------------------------
@@ -428,9 +437,10 @@ impl Library {
         self.conn.execute("DELETE FROM file WHERE code = ?1", params![m.code])?;
         for (name, size, _) in videos {
             let part = parse_file_info(name).cd;
+            let relative = if rel_dir.is_empty() { name.clone() } else { format!("{rel_dir}/{name}") };
             self.conn.execute(
                 "INSERT OR REPLACE INTO file(code,rel_path,part,size) VALUES(?1,?2,?3,?4)",
-                params![m.code, format!("{rel_dir}/{name}"), part, *size as i64],
+                params![m.code, relative, part, *size as i64],
             )?;
         }
         self.conn.execute("DELETE FROM movie_facet WHERE code = ?1", params![m.code])?;
@@ -1054,6 +1064,27 @@ mod tests {
             let before=handle.open().unwrap().list(&Query {limit:120,offset:size-240,..Default::default()}).unwrap();assert_eq!(before.items.len(),120);
             let start=Instant::now();let next=handle.open().unwrap().list(&Query {limit:120,offset:size-120,..Default::default()}).unwrap();assert_eq!(next.items.len(),120);
             println!("deep_sequential_next={:?}",start.elapsed());
+        }
+    }
+
+    #[test]
+    fn indexed_paths_use_native_separators_and_stay_in_the_library_root() {
+        for subdir in ["", "collection"] {
+            let (_temp, root, lib) = lib();
+            let dir = if subdir.is_empty() { root.clone() } else { root.join(subdir).join("movie") };
+            fs::create_dir_all(&dir).unwrap();
+            let video = dir.join("AAA-111.mp4");
+            let poster = dir.join("poster.jpg");
+            fs::write(dir.join(SIDECAR), serde_json::to_vec(&meta("AAA-111", "Title", "Name", "2021-01-01")).unwrap()).unwrap();
+            fs::write(&video, b"video").unwrap();
+            fs::write(&poster, b"poster").unwrap();
+            lib.reindex_dir(&dir).unwrap();
+            let details = lib.get("AAA-111").unwrap().unwrap();
+            assert_eq!(details.files[0].path, video.to_string_lossy());
+            assert_eq!(details.card.poster.as_deref(), poster.to_str());
+            if subdir.is_empty() {
+                assert_eq!(lib.abs("/AAA-111.mp4"), video);
+            }
         }
     }
 

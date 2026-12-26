@@ -762,9 +762,14 @@ mod tests {
         let off = plan(Path::new("/in/abc123.mp4"), &code, &m, Path::new("/lib"), "{code}");
         assert!(!off.ops.iter().any(|o| matches!(o, Op::Download { path, .. } if path.to_string_lossy().contains("extrafanart"))));
         let on = plan_with(Path::new("/in/abc123.mp4"), &code, &m, Path::new("/lib"), "{code}", true, PlanOpts { extrafanart: true, ..Default::default() });
-        let ef: Vec<_> = on.ops.iter().filter_map(|o| if let Op::Download { path, .. } = o { path.to_str().filter(|p| p.contains("extrafanart")) } else { None }).collect();
+        let ef: Vec<_> = on.ops.iter().filter_map(|op| match op {
+            Op::Download { path, .. } if path.parent()?.ends_with("extrafanart") => Some(path),
+            _ => None,
+        }).collect();
         assert_eq!(ef.len(), MAX_EXTRAFANART);
-        assert!(ef[0].ends_with("extrafanart/fanart1.jpg") && ef[11].ends_with("fanart12.jpg"));
+        for (i, path) in ef.iter().enumerate() {
+            assert!(path.ends_with(format!("fanart{}.jpg", i + 1)));
+        }
     }
 
     #[test]
