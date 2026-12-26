@@ -31,6 +31,14 @@ fn configuration() -> std::sync::MutexGuard<'static, Configuration> {
         .unwrap_or_else(|e| e.into_inner())
 }
 fn validate(c: &Config) -> io::Result<()> {
+    // The remote end runs Linux. Applying the client's Path::is_absolute
+    // here would reject "/volume" on Windows and accept "C:\\volume".
+    let valid_remote = c.remote_root.to_str().is_some_and(|root| {
+        root.starts_with('/')
+            && !root.starts_with("//")
+            && !root.contains(['\\', '\0'])
+            && !root.split('/').any(|part| part == "..")
+    });
     if c.host.is_empty()
         || c.host.starts_with('-')
         || !c
@@ -38,10 +46,9 @@ fn validate(c: &Config) -> io::Result<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b))
         || !c.local_root.is_absolute()
-        || !c.remote_root.is_absolute()
+        || !valid_remote
         || c.local_root
             .components()
-            .chain(c.remote_root.components())
             .any(|c| matches!(c, std::path::Component::ParentDir))
     {
         return Err(io::Error::other(
@@ -184,13 +191,17 @@ impl Backend {
         let relative = path
             .strip_prefix(&self.cfg.local_root)
             .map_err(io::Error::other)?;
-        if relative
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        {
-            return Err(io::Error::other("NAS 路径不允许跳转"));
+        let mut remote = self.cfg.remote_root.clone().into_os_string();
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(io::Error::other("NAS 路径不允许跳转"));
+            };
+            if !remote.as_encoded_bytes().ends_with(b"/") {
+                remote.push("/");
+            }
+            remote.push(name);
         }
-        Ok(self.cfg.remote_root.join(relative))
+        Ok(PathBuf::from(remote))
     }
     fn call(
         &self,
@@ -198,7 +209,15 @@ impl Backend {
         cancel: &dyn Fn() -> bool,
     ) -> io::Result<serde_json::Value> {
         let command = format!("python3 -c '{}'", SCRIPT.replace('\'', "'\\''"));
-        let mut child = Command::new("/usr/bin/ssh")
+        #[cfg(windows)]
+        let ssh = std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .ok_or_else(|| io::Error::other("找不到 Windows 系统目录"))?
+            .join(r"System32\OpenSSH\ssh.exe");
+        #[cfg(not(windows))]
+        let ssh = "/usr/bin/ssh";
+        let mut child = Command::new(ssh)
             .args([
                 "-T",
                 "-oBatchMode=yes",
@@ -548,6 +567,39 @@ except OSError as e:print(json.dumps({'errno':e.errno or 5,'stage':stage}))
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_mapping_uses_posix_paths_independently_of_the_local_os() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut config = Config {
+            host: "example-host".into(),
+            local_root: temp.path().to_owned(),
+            remote_root: "/volume/Media/".into(),
+        };
+        validate(&config).unwrap();
+        let backend = Backend {
+            cfg: config.clone(),
+            verified: Mutex::new(None),
+        };
+        let local = temp.path().join("目录").join("sample.mp4");
+        assert_eq!(
+            backend.mapped(&local).unwrap().to_str(),
+            Some("/volume/Media/目录/sample.mp4")
+        );
+        assert!(backend
+            .mapped(&temp.path().join("dir").join("..").join("sample.mp4"))
+            .is_err());
+        for invalid in [
+            "relative",
+            "/volume/../private",
+            r"C:\Media",
+            r"/volume\..\private",
+            "//server/share",
+        ] {
+            config.remote_root = invalid.into();
+            assert!(validate(&config).is_err(), "accepted {invalid}");
+        }
+    }
+
     #[test]
     fn transient_missing_is_retried_but_permission_and_cancellation_stop() {
         let mut attempts = 0;
