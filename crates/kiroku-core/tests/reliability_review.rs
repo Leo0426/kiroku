@@ -1,3 +1,5 @@
+#[path = "support/disconnect.rs"]
+mod disconnect;
 use kiroku_core::{
     append,
     journal::{Journal, JournalStatus},
@@ -290,7 +292,7 @@ async fn root_lost_during_image_preparation_is_not_recreated_by_final_save() {
 fn unavailable_library_root_is_not_a_deleted_movie_for_reindex() {
     use kiroku_core::library::{Library, Query};
     let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("lib");
+    let root = disconnect::library(t.path());
     let dir = movie(&root);
     let lib = Library::open(&root).unwrap();
     lib.reindex_dir(&dir).unwrap();

@@ -232,7 +232,7 @@ mod tests {
     fn cancellation_or_root_loss_mid_walk_never_returns_partial_candidates() {
         for disconnect in [false, true] {
             let parent = tempfile::tempdir().unwrap();
-            let root = parent.path().join("library");
+            let root = crate::disconnect::library(parent.path());
             movie(&root, "first", "ABC-111");
             let cancel = CancellationToken::new();
             let fired = std::cell::Cell::new(false);
@@ -247,6 +247,7 @@ mod tests {
                     }
                 }
             });
+            assert!(fired.get(), "the walk did not reach the interruption point");
             assert!(result.is_err());
             if disconnect {
                 assert!(!root.exists());

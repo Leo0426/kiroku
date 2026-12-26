@@ -54,6 +54,10 @@ pub mod recovery;
 
 pub mod batch_edit;
 
+#[cfg(test)]
+#[path = "../tests/support/disconnect.rs"]
+mod disconnect;
+
 mod directory_identity;
 mod durable_fs;
 

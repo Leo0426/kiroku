@@ -1333,7 +1333,9 @@ mod tests {
 
     #[test]
     fn prune_missing_cancellation_and_root_loss_roll_back_all_removals() {
-        let (_d, root, l) = lib();
+        let temp = tempfile::tempdir().unwrap();
+        let root = crate::disconnect::library(temp.path());
+        let l = Library::open(&root).unwrap();
         for code in ["AAA-111", "BBB-222"] {
             let dir = place(&root, &meta(code, "Title", "Name", "2021-03-04"), &format!("{code}.mp4"));
             l.reindex_dir(&dir).unwrap();
