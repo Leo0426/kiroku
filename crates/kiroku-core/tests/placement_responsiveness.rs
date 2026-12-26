@@ -1,3 +1,7 @@
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
 use kiroku_core::{
     journal::Journal,
     organize::{self, PlanOpts},
@@ -106,7 +110,7 @@ fn registered_symlink_import_allows_fresh_append_and_preserves_owned_anchor() {
     assert!(anchor.symlink_metadata().is_ok());
     assert!(source.exists());
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn arbitrary_hidden_symlink_is_not_a_registered_anchor() {
     let t = tempfile::tempdir().unwrap();
@@ -115,7 +119,7 @@ fn arbitrary_hidden_symlink_is_not_a_registered_anchor() {
     let src = t.path().join("ABC-123.mp4");
     fs::write(&src, b"first").unwrap();
     let dir = imported(&root, &src);
-    std::os::unix::fs::symlink(&src, dir.join(".kiroku-spoof-0.tmp")).unwrap();
+    symlink_file(&src, dir.join(".kiroku-spoof-0.tmp")).unwrap();
     let next = t.path().join("ABC-123-CD2.mp4");
     fs::write(&next, b"second").unwrap();
     assert!(kiroku_core::append::preview(&root, "ABC-123", &[next], None).is_err());
@@ -136,7 +140,7 @@ fn health_cancel_is_not_reported_as_changed_link() {
         .iter()
         .any(|i| matches!(i.kind.as_str(), "changedMediaLink" | "unsafeVideo")));
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn replaced_manifest_anchor_is_rejected() {
     let t = tempfile::tempdir().unwrap();
@@ -148,7 +152,7 @@ fn replaced_manifest_anchor_is_rejected() {
     let meta = kiroku_core::append::read_meta(&dir).unwrap();
     let anchor = meta.placements[0].anchor.as_ref().unwrap();
     fs::remove_file(anchor).unwrap();
-    std::os::unix::fs::symlink(src.canonicalize().unwrap(), anchor).unwrap();
+    symlink_file(src.canonicalize().unwrap(), anchor).unwrap();
     let next = t.path().join("ABC-123-CD2.mp4");
     fs::write(&next, b"second").unwrap();
     assert!(kiroku_core::append::preview(&root, "ABC-123", &[next], None).is_err());
@@ -173,7 +177,7 @@ fn cancelled_rebuild_preserves_existing_cache() {
         .to_string()
         .contains("取消"));
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn replacing_anchor_after_append_preview_stops_before_new_media_is_placed() {
     let t = tempfile::tempdir().unwrap();
@@ -189,7 +193,7 @@ fn replacing_anchor_after_append_preview_stops_before_new_media_is_placed() {
     let meta = kiroku_core::append::read_meta(&dir).unwrap();
     let anchor = meta.placements[0].anchor.as_ref().unwrap();
     fs::remove_file(anchor).unwrap();
-    std::os::unix::fs::symlink(src.canonicalize().unwrap(), anchor).unwrap();
+    symlink_file(src.canonicalize().unwrap(), anchor).unwrap();
     assert!(kiroku_core::append::apply(&p, &CancellationToken::new()).is_err());
     assert!(!dir.join("ABC-123-CD2.mp4").exists());
     assert!(next.exists());

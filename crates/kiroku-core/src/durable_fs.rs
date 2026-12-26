@@ -1,4 +1,6 @@
 //! Durability operations for local disks and macOS SMB mounts.
+#[cfg(windows)]
+pub(crate) mod windows;
 use std::{fs,io,path::Path};
 
 pub(crate) fn sync_directory(path:&Path)->io::Result<()> {
@@ -31,9 +33,17 @@ pub(crate) fn unsupported_link(e:&io::Error)->bool {
 }
 /// Birth time prevents an unlinked file's reused inode from authorizing a replacement.
 pub(crate) fn identity(path:&Path)->io::Result<String> {
+    #[cfg(windows)]
+    { Ok(windows::regular_at(path)?.stamp()) }
+    #[cfg(not(windows))]
     identity_metadata(&fs::symlink_metadata(path)?)
 }
-pub(crate) fn identity_file(file:&fs::File)->io::Result<String>{identity_metadata(&file.metadata()?)}
+pub(crate) fn identity_file(file:&fs::File)->io::Result<String>{
+    #[cfg(windows)]
+    { Ok(windows::regular(file)?.stamp()) }
+    #[cfg(not(windows))]
+    identity_metadata(&file.metadata()?)
+}
 pub(crate) fn identity_metadata(m:&fs::Metadata)->io::Result<String>{
     if !m.is_file(){return Err(io::Error::other("目标不是普通文件"))}
     #[cfg(unix)] {

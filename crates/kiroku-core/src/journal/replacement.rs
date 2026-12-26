@@ -31,8 +31,12 @@ pub struct BeforeOwner {
     pub op_index: usize,
     pub device: u64,
     pub inode: u64,
+    /// Windows file IDs can have 128 significant bits. Preserve the upper
+    /// half and distinguish Windows bindings from older Unix records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_file_id_high: Option<u64>,
 }
-fn identity(path: &Path) -> io::Result<(u64, u64)> {
+fn identity(path: &Path) -> io::Result<(u64, u64, Option<u64>)> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -40,9 +44,14 @@ fn identity(path: &Path) -> io::Result<(u64, u64)> {
         if !m.file_type().is_file() {
             return Err(conflict(path));
         }
-        Ok((m.dev(), m.ino()))
+        Ok((m.dev(), m.ino(), None))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let id = crate::durable_fs::windows::regular_at(path)?;
+        Ok((id.volume, id.index as u64, Some((id.index >> 64) as u64)))
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         Err(io::Error::other(format!(
             "文件身份锚在此平台不可用: {}",
@@ -89,7 +98,7 @@ fn owner_stage_loaded(root:&Path,r:&Replacement,owner:&BeforeOwner,journal:&Jour
         return Err(conflict(&path));
     }
     within(root, &stage)?;
-    if identity(&stage)? != (owner.device, owner.inode) || current(&stage)? != r.before {
+    if identity(&stage)? != (owner.device, owner.inode, owner.windows_file_id_high) || current(&stage)? != r.before {
         return Err(conflict(&stage));
     }
     Ok(stage)
@@ -115,8 +124,8 @@ pub(crate) fn recorded_path(root: &Path, recorded_root: &Path, path: &Path) -> i
 fn find_before_owners(root:&Path,requests:&[Replacement],cancel:&dyn Fn()->bool)->io::Result<Vec<Option<BeforeOwner>>>{
     let mut owners=vec![None;requests.len()];
     if !requests.iter().any(|r|r.before.is_some()){return Ok(owners)}
-    #[cfg(not(unix))] {let _=(root,cancel);return Ok(owners)}
-    #[cfg(unix)] {
+    #[cfg(not(any(unix, windows)))] {let _=(root,cancel);return Ok(owners)}
+    #[cfg(any(unix, windows))] {
         let guard=crate::pipeline::RootGuard::capture(root,false)?;
         let mut candidates:Vec<Option<(u64,BeforeOwner)>>=vec![None;requests.len()];
         let canonical=root.canonicalize()?;
@@ -140,8 +149,10 @@ fn find_before_owners(root:&Path,requests:&[Replacement],cancel:&dyn Fn()->bool)
                 if candidates[index].as_ref().is_some_and(|(ts,_)|*ts>=journal.ts){continue}
                 let Some(proof)=journal.proofs.get(&op_index).filter(|p|Some(&p.digest)==r.before.as_ref()) else{continue};
                 if !same_file::is_same_file(&r.path,&proof.stage).unwrap_or(false){continue}
-                let (device,inode)=identity(&r.path)?;
-                candidates[index]=Some((journal.ts,BeforeOwner{journal_id:journal.id.clone(),op_index,device,inode}));
+                let (device, inode, windows_file_id_high) = identity(&r.path)?;
+                candidates[index] = Some((journal.ts, BeforeOwner {
+                    journal_id: journal.id.clone(), op_index, device, inode, windows_file_id_high,
+                }));
             }
         }
         // Authorize from fresh selected journals, one at a time, after discovery.

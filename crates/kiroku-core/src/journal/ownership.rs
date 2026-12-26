@@ -120,7 +120,15 @@ impl Proof {
     }
     /// Called only after undo progress is durable. Cleanup failure keeps evidence.
     pub(super) fn cleanup(&self, root: &Path, op: &Op) {
-        if self.disposable_stage_identity.is_some() {
+        if self.disposable_stage_identity.is_some() || (self.link.is_some() && !self.remote_for(op.target())) {
+            // A retained file link may be dangling. Verify and unlink the anchor itself,
+            // without following the source or relying on Path::exists().
+            if self.link.is_some()
+                && (!matches!(verified(&self.stage, self), Ok(true))
+                    || fs::remove_file(&self.stage).is_err())
+            {
+                return;
+            }
             let mut parent = self.stage.parent();
             while let Some(dir) = parent {
                 if dir == root || !dir.starts_with(root) || !organize::remove_empty_dir(dir) {

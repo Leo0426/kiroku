@@ -1,3 +1,7 @@
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
 use kiroku_core::{
     code::parse_code,
     journal::Journal,
@@ -45,7 +49,7 @@ fn registered_link_indexes_and_offline_source_preserves_index() {
     assert!(lib.get("ABC-123").unwrap().is_some());
 }
 #[test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn unregistered_link_never_indexes() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("lib");
@@ -53,7 +57,7 @@ fn unregistered_link_never_indexes() {
     fs::create_dir_all(&dir).unwrap();
     let src = t.path().join("source.mp4");
     fs::write(&src, b"video").unwrap();
-    std::os::unix::fs::symlink(src, dir.join("ABC-123.mp4")).unwrap();
+    symlink_file(src, dir.join("ABC-123.mp4")).unwrap();
     fs::write(
         dir.join("kiroku.json"),
         serde_json::to_vec(&Metadata {
@@ -225,7 +229,7 @@ async fn retained_existing_multi_part_batch_records_every_append_and_undo() {
         .is_empty());
 }
 #[test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn forged_manifest_cannot_trust_arbitrary_links() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("lib");
@@ -234,7 +238,7 @@ fn forged_manifest_cannot_trust_arbitrary_links() {
     let src = t.path().join("ABC-123.mp4");
     fs::write(&src, b"video").unwrap();
     let file = dir.join("ABC-123.mp4");
-    std::os::unix::fs::symlink(src.canonicalize().unwrap(), &file).unwrap();
+    symlink_file(src.canonicalize().unwrap(), &file).unwrap();
     let mut p = kiroku_core::placement::capture(OrganizeMode::Symlink, &src, &file, &dir).unwrap();
     p.anchor = Some(file.clone());
     let m = Metadata {

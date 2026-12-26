@@ -177,14 +177,17 @@ pub fn resolve_media_observed(
     })
 }
 pub(crate) fn same_link(a: &Path, b: &Path) -> io::Result<bool> {
-    let a = fs::symlink_metadata(a)?;
-    let b = fs::symlink_metadata(b)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok(a.dev() == b.dev() && a.ino() == b.ino())
+        let a = fs::symlink_metadata(a)?;
+        let b = fs::symlink_metadata(b)?;
+        Ok(a.file_type().is_symlink() && b.file_type().is_symlink()
+            && a.dev() == b.dev() && a.ino() == b.ino())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    { crate::durable_fs::windows::same_link(a, b) }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (a, b);
         Err(io::Error::other("此平台无法安全验证软链接身份"))

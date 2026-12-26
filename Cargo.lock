@@ -2375,6 +2375,7 @@ dependencies = [
  "trash",
  "unicode-normalization",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

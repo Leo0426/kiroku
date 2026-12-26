@@ -55,6 +55,29 @@ mod performance_tests {
     }
 
     #[test]
+    #[cfg(any(unix, windows))]
+    fn published_symlink_and_anchor_share_the_link_even_when_the_source_is_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("source.mp4");
+        let root = tmp.path().join("library");
+        let to = root.join("movie.mp4");
+        fs::write(&from, b"video").unwrap();
+        let op = crate::placement::OrganizeMode::Symlink.operation(from.clone(), to.clone());
+        let mut journal = Journal::new(&root);
+        let result = journal.execute(&Plan { ops: vec![op] }, &mut |_| unreachable!(), &|| false);
+        assert!(result.error.is_none(), "{:?}", result.error);
+        let source = from.canonicalize().unwrap();
+        fs::remove_file(&from).unwrap();
+        let anchor = &journal.proofs[&0].stage;
+        assert_eq!(fs::read_link(&to).unwrap(), source);
+        assert_eq!(fs::read_link(anchor).unwrap(), source);
+        assert!(crate::placement::same_link(&to, anchor).unwrap());
+        let mut reopened = Journal::load(&journal.path()).unwrap();
+        assert_eq!(reopened.rollback(), Vec::<String>::new());
+        assert!(!to.is_symlink() && !anchor.is_symlink());
+    }
+
+    #[test]
     fn copied_media_hashes_source_during_copy_without_a_second_source_pass() {
         let t=tempfile::tempdir().unwrap();
         let root=t.path().join("library");
@@ -386,7 +409,7 @@ impl Journal {
     /// 本操作的提交只改内存并置位,由下一个意图帧或调用方结束时落盘。
     fn commit_op(&mut self, op: &Op, fetch: &mut dyn FnMut(&str) -> io::Result<crate::artwork::ImageInput>, cancel: &dyn Fn()->bool, verify_root: &dyn Fn()->io::Result<()>, checkpoint: &mut dyn FnMut(Checkpoint) -> io::Result<()>, unsynced: &mut bool) -> io::Result<()> {
         if let Op::SymlinkFile{from,to,..}=op {
-            #[cfg(not(unix))] return Err(io::Error::other("此平台无法安全验证软链接所有权，请选择复制或硬链接"));
+            #[cfg(not(any(unix, windows)))] return Err(io::Error::other("此平台无法安全验证软链接所有权，请选择复制或硬链接"));
             if !crate::placement::valid_media(from)||!crate::placement::valid_media(to)||from.components().any(|c|c.as_os_str()==".kiroku") {return Err(io::Error::other("软链接只允许普通视频或字幕来源"))}
         }
         let fetched = match op { Op::Download { url, .. } => Some(fetch(url)?), _ => None };
@@ -497,6 +520,11 @@ impl Journal {
             },
             Err(e) => return Err(e),
         }}
+        // Publishing a link is only successful if both names address the same
+        // link entry. Do not accept a filesystem that linked the source instead.
+        if proof.link.is_some() && (!owned(target, &proof) || !verified(target, &proof)?) {
+            return Err(conflict(target));
+        }
         #[cfg(unix)] crate::durable_fs::sync_directory(parent)?;
         checkpoint(Checkpoint::Published)?;
         crate::append::check_stopped(cancel)?;

@@ -1,3 +1,7 @@
+#[cfg(unix)]
+use std::os::unix::fs::symlink as symlink_file;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file;
 use kiroku_core::{
     journal::{Checkpoint, Journal},
     organize::{Op, Plan},
@@ -145,11 +149,15 @@ fn registered_link_resolves_and_replacement_is_rejected() {
         kiroku_core::placement::resolve_media(&root, &dir, &file, &meta).unwrap(),
         src.canonicalize().unwrap()
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         fs::remove_file(&file).unwrap();
-        std::os::unix::fs::symlink(&src, &file).unwrap();
+        // Even identical link text does not give a replacement the original link's identity.
+        symlink_file(src.canonicalize().unwrap(), &file).unwrap();
         assert!(kiroku_core::placement::resolve_media(&root, &dir, &file, &meta).is_err());
+        assert!(!j.rollback().is_empty());
+        assert!(file.is_symlink());
+        assert_eq!(fs::read(&src).unwrap(), b"video");
     }
 }
 #[test]
