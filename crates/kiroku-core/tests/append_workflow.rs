@@ -285,10 +285,13 @@ fn cancelled_preview_never_produces_applicable_plan() {
         std::io::ErrorKind::Interrupted
     );
 }
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn replacing_target_directory_with_internal_symlink_rejects_apply() {
-    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_dir;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir;
     let t = tempfile::tempdir().unwrap();
     let root = t.path().join("lib");
     let d = root.join("ABC-123");
@@ -308,7 +311,7 @@ fn replacing_target_directory_with_internal_symlink_rejects_apply() {
     let p = append::preview(&root, "ABC-123", &[input.clone()], None).unwrap();
     let moved = root.join("moved");
     fs::rename(&d, &moved).unwrap();
-    symlink(&moved, &d).unwrap();
+    symlink_dir(&moved, &d).unwrap();
     assert!(append::apply(&p, &CancellationToken::new()).is_err());
     assert!(input.exists());
 }

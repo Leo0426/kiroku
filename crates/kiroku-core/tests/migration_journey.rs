@@ -19,6 +19,10 @@ use std::{
     io::{Cursor, Read, Write},
     sync::{Arc, Mutex},
 };
+#[cfg(unix)]
+use std::os::unix::fs::{symlink as symlink_dir, symlink as symlink_file};
+#[cfg(windows)]
+use std::os::windows::fs::{symlink_dir, symlink_file};
 use tokio_util::sync::CancellationToken;
 
 struct FixtureSource {
@@ -273,7 +277,7 @@ async fn legacy_root_nfo_repair_executes_and_undo_preserves_video_without_sideca
     assert!(!root.join("kiroku.json").exists());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[tokio::test]
 async fn retry_import_repair_edit_lock_cache_crop_reverse_undo_reindex() {
     let temp = tempfile::tempdir().unwrap();
@@ -462,7 +466,7 @@ async fn retry_import_repair_edit_lock_cache_crop_reverse_undo_reindex() {
     assert_eq!(lib.rebuild(&cancel, &mut |_, _| {}).unwrap(), 0);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn alias_root_original_import_crop_and_reverse_undo() {
     use kiroku_core::{
@@ -473,7 +477,7 @@ fn alias_root_original_import_crop_and_reverse_undo() {
     let real = temp.path().join("library");
     let root = temp.path().join("alias");
     fs::create_dir(&real).unwrap();
-    std::os::unix::fs::symlink(&real, &root).unwrap();
+    symlink_dir(&real, &root).unwrap();
     let dir = root.join("ABC-123");
     fs::create_dir(&dir).unwrap();
     let seed = Metadata {
@@ -556,7 +560,7 @@ fn alias_root_original_import_crop_and_reverse_undo() {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn alias_root_original_guard_rejects_descendant_aliases_and_escaping_paths() {
     use kiroku_core::{
@@ -578,7 +582,7 @@ fn alias_root_original_guard_rejects_descendant_aliases_and_escaping_paths() {
         let outside = temp.path().join("outside");
         fs::create_dir(&real).unwrap();
         fs::create_dir(&outside).unwrap();
-        std::os::unix::fs::symlink(&real, &root).unwrap();
+        symlink_dir(&real, &root).unwrap();
         let dir = root.join("movie");
         fs::create_dir(&dir).unwrap();
         let original = ".kiroku-original-fixture.png";
@@ -607,18 +611,18 @@ fn alias_root_original_guard_rejects_descendant_aliases_and_escaping_paths() {
         let proof = journal.proofs[&0].stage.clone();
         let bad = match fault {
             "internal_symlink" => {
-                std::os::unix::fs::symlink(&dir, root.join("link")).unwrap();
+                symlink_dir(&dir, root.join("link")).unwrap();
                 root.join("link").join(original)
             }
             "external_symlink" => {
-                std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+                symlink_dir(&outside, root.join("link")).unwrap();
                 root.join("link").join(original)
             }
             "parent" => dir.join("..").join("movie").join(original),
             "outside" => outside.join(original),
             "proof_symlink" => {
                 let link = dir.join("proof-link");
-                std::os::unix::fs::symlink(&proof, &link).unwrap();
+                symlink_file(&proof, &link).unwrap();
                 link
             }
             "proof_parent" => dir
